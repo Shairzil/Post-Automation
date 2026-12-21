@@ -1,0 +1,489 @@
+// Haeli-X AI Marketing Agent - database
+// Multi-company: protita Company alada client (nextED, onno company...)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql" // pgAdmin er "Marketing Agent" database
+  url      = env("DATABASE_URL")
+}
+
+model Company {
+  id         String   @id @default(cuid())
+  name       String
+  industry   String   @default("")
+  website    String   @default("")
+  audience   String   @default("")   // target audience
+  brandVoice String   @default("Friendly, trustworthy, helpful")
+  language   String   @default("Bangla") // Bangla | English | Banglish
+  offer      String   @default("")   // main product / service
+  autopilot  Boolean  @default(false) // ON: post auto-approve + comment auto-reply
+  plan       String   @default("STARTER") // subscription plan (bikri korar jonno)
+  faq        String   @default("")   // fee, process, address, phone - inbox/comment reply er knowledge
+  brandColors String  @default("")   // jemon "#0B3D91, #FFC107"
+  visualStyle String  @default("Clean modern photo style, real people, bright light")
+  privacyPolicyUrl String @default("") // Lead form er jonno lagbe
+  publicKey  String   @unique @default(cuid()) // website lead form + webhook er jonno
+  crmWebhookUrl    String @default("") // notun lead ekhane POST hobe (CRM / Google Sheet)
+  crmWebhookSecret String @default("")
+  // ---- Ads optimizer ----
+  adsAutopilot    Boolean @default(false) // ON: kharap ad pause, valo ad er budget barano
+  maxCpl          Float   @default(0)     // ei CPL er beshi hole pause (0 = off)
+  targetCpl       Float   @default(0)     // ei CPL er kom hole scale (0 = off)
+  minSpendToJudge Float   @default(500)   // koto khoroch hole bichar korbe
+  maxDailyBudget  Float   @default(3000)  // scale kore ei limit er upore jabe na
+  // ---- Auto Content agent ----
+  logoFile      String    @default("")
+  styleRefFile  String    @default("")
+  autoContentOn Boolean   @default(false) // ON: post kome gele nije notun batch banay
+  autoSettings  String    @default("{}")  // perDay, times, daysAhead, style, aspect, autoApprove, research...
+  pageAnalysis  String    @default("")    // shesh page analysis (JSON)
+  lastAutoRun   DateTime?
+  // ---- Profit & Numbers (lav-loss hisab) ----
+  currency        String  @default("BDT")
+  profitPerSale   Float   @default(0)  // protita bikri te khoroch bade lav
+  avgSaleValue    Float   @default(0)  // gore protita bikrir dam (ROAS er jonno)
+  maxCac          Float   @default(0)  // ekjon customer ante shorbochcho khoroch
+  monthlyBudget   Float   @default(0)  // mashik marketing budget
+  otherMonthlyCost Float  @default(0)  // ad chara onno marketing khoroch (designer, tools...)
+  // ---- Tracking (Pixel + Conversions API) ----
+  pixelId         String  @default("")
+  capiToken       String  @default("")
+  // ---- SMS / WhatsApp follow-up ----
+  smsApiUrl       String  @default("")  // gateway URL, {to} ar {msg} diye
+  waPhoneId       String  @default("")  // WhatsApp Cloud API phone number id
+  waToken         String  @default("")
+  waTemplate      String  @default("")  // approved template nam (24 ghontar baire lage)
+  waLang          String  @default("en")
+  followUpOn      Boolean @default(false)
+  followUpPlan    String  @default("[]") // [{day:0,text:"..."},...]
+  reviewUrl       String  @default("")  // Google/Facebook review link
+  // ---- Email (SMTP) ----
+  smtpHost        String  @default("")
+  smtpPort        Int     @default(587)
+  smtpUser        String  @default("")
+  smtpPass        String  @default("")
+  emailFrom       String  @default("")  // "nextED <info@nexted.app>"
+  // ---- Payment (SSLCommerz: bKash, Nagad, card) ----
+  sslStoreId      String  @default("")
+  sslStorePass    String  @default("")
+  sslLive         Boolean @default(false) // false = sandbox (test)
+  // ---- AI calling ----
+  callProvider    String  @default("")  // VAPI | WEBHOOK
+  vapiKey         String  @default("")
+  vapiAssistantId String  @default("")
+  vapiPhoneId     String  @default("")
+  callWebhookUrl  String  @default("")  // nijer calling agent
+  autoCallOn      Boolean @default(false)
+  autoCallAfterMin Int    @default(5)   // ei koto minute e keu call na dile AI call korbe
+  // ---- Google (Ads + Business Profile) ----
+  googleRefresh   String  @default("")
+  googleEmail     String  @default("")
+  gadsCustomerId  String  @default("")  // 123-456-7890 (dash chara)
+  gadsLoginId     String  @default("")  // MCC hole
+  gbpLocation     String  @default("")  // accounts/x/locations/y
+  // ---- TikTok Ads ----
+  tiktokToken     String  @default("")
+  tiktokAdvertiserId String @default("")
+  createdAt  DateTime @default(now())
+
+  users      User[]
+  accounts   SocialAccount[]
+  campaigns  Campaign[]
+  posts      Post[]
+  ads        Ad[]
+  comments   Comment[]
+  leads      Lead[]
+  reports    Report[]
+  logs       ActivityLog[]
+  conversations Conversation[]
+  adStats    AdStat[]
+  adDaily    AdDaily[]
+  landingPages LandingPage[]
+  activities LeadActivity[]
+  emailCampaigns EmailCampaign[]
+  payments   Payment[]
+  products   Product[]
+  influencers Influencer[]
+  competitors Competitor[]
+  seoDocs    SeoDoc[]
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String
+  passwordHash String
+  role         String    @default("OWNER") // OWNER | MEMBER
+  companyId    String
+  company      Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  sessions     Session[]
+  createdAt    DateTime  @default(now())
+}
+
+model Session {
+  token     String   @id
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+}
+
+model SocialAccount {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  platform    String   // FACEBOOK | INSTAGRAM | LINKEDIN
+  name        String
+  externalId  String   // FB page id | IG business user id | LinkedIn urn (urn:li:organization:123)
+  accessToken String
+  adAccountId String   @default("") // Meta ad account (act_ chara number) - boost er jonno
+  pageId      String   @default("") // Instagram account er linked Facebook page id (DM er jonno)
+  webhookOn   Boolean  @default(false)
+  lastLeadSync DateTime?
+  createdAt   DateTime @default(now())
+  posts       Post[]
+  conversations Conversation[]
+}
+
+model Campaign {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name        String
+  goal        String
+  offer       String   @default("")
+  audience    String   @default("")
+  platforms   String   @default("FACEBOOK,INSTAGRAM,LINKEDIN")
+  startDate   DateTime
+  weeks       Int      @default(2)
+  postsPerWeek Int     @default(5)
+  plan        String   @default("{}") // Strategist er JSON plan
+  status      String   @default("PLANNED") // PLANNED | GENERATED
+  createdAt   DateTime @default(now())
+  posts       Post[]
+}
+
+model Post {
+  id          String    @id @default(cuid())
+  companyId   String
+  company     Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  campaignId  String?
+  campaign    Campaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  accountId   String?
+  account     SocialAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  platform    String    // FACEBOOK | INSTAGRAM | LINKEDIN
+  type        String    @default("IMAGE") // TEXT | IMAGE | REEL | STORY | CAROUSEL
+  stage       String    @default("AWARENESS") // AWARENESS | CONSIDERATION | LEAD | RETARGETING
+  topic       String    @default("")
+  caption     String    @default("")
+  hashtags    String    @default("")
+  script      String    @default("") // reel/video script
+  imagePrompt String    @default("")
+  imageFile   String    @default("")
+  videoFile   String    @default("")
+  mediaFiles  String    @default("[]") // carousel er baki chobi (JSON list)
+  scheduledAt DateTime?
+  status      String    @default("DRAFT") // DRAFT | APPROVED | PUBLISHED | FAILED
+  externalId  String    @default("")
+  error       String    @default("")
+  metrics     String    @default("{}")
+  publishedAt DateTime?
+  createdAt   DateTime  @default(now())
+  comments    Comment[]
+  ads         Ad[]
+}
+
+model Ad {
+  id                 String   @id @default(cuid())
+  companyId          String
+  company            Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  postId             String?
+  post               Post?    @relation(fields: [postId], references: [id], onDelete: SetNull)
+  name               String   @default("")
+  objective          String   @default("BOOST") // BOOST | LEADS | MESSAGES | TRAFFIC | AWARENESS
+  dailyBudget        Int      // ad account currency te (jemon 500 taka)
+  days               Int
+  leadFormId         String   @default("")
+  externalCampaignId String   @default("")
+  externalAdSetId    String   @default("")
+  externalAdId       String   @default("") // variant thakle comma diye
+  details            String   @default("{}") // AI copy, targeting
+  status             String   @default("PAUSED") // PAUSED | FAILED
+  error              String   @default("")
+  createdAt          DateTime @default(now())
+}
+
+// Ads Manager er shob ad er performance (app e banano + baire banano)
+model AdStat {
+  id           String   @id @default(cuid())
+  companyId    String
+  company      Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  externalAdId String
+  platform     String   @default("META") // META | GOOGLE | TIKTOK
+  adName       String   @default("")
+  campaignName String   @default("")
+  adSetId      String   @default("")
+  status       String   @default("")
+  spend        Float    @default(0)
+  impressions  Int      @default(0)
+  clicks       Int      @default(0)
+  leads        Int      @default(0)
+  messages     Int      @default(0)
+  ctr          Float    @default(0)
+  cpl          Float    @default(0)
+  spend30      Float    @default(0) // last 30 din (CAC hisaber jonno)
+  leads30      Int      @default(0)
+  lastAction   String   @default("")
+  updatedAt    DateTime @updatedAt
+
+  @@unique([companyId, externalAdId])
+}
+
+model Comment {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  postId      String
+  post        Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  platform    String
+  externalId  String   @unique
+  authorName  String   @default("")
+  message     String
+  intent      String   @default("other") // question | lead | praise | complaint | spam | other
+  reply       String   @default("")
+  replyStatus String   @default("PENDING") // PENDING | SENT | SKIPPED | FAILED
+  isLead      Boolean  @default(false)
+  createdAt   DateTime @default(now())
+}
+
+model Lead {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name        String
+  contact     String   @default("")
+  source      String   @default("MANUAL")
+  message     String   @default("")
+  score       Int      @default(0)
+  temperature String   @default("COLD") // HOT | WARM | COLD
+  reason      String   @default("")
+  nextAction  String   @default("")
+  status      String   @default("NEW") // NEW | CONTACTED | INTERESTED | CONVERTED | LOST
+  externalId  String?  @unique // Meta lead id / conversation id
+  fields      String   @default("{}") // lead form er shob uttor
+  campaign    String   @default("") // kon ad/campaign theke
+  crmStatus   String   @default("") // SENT | FAILED
+  // ---- Sales CRM ----
+  phone       String   @default("")
+  email       String   @default("")
+  assignedTo  String   @default("")
+  contactedAt DateTime?
+  nextFollowUpAt DateTime?
+  autoStep    Int      @default(0)   // auto follow-up er koto number message gese
+  lostReason  String   @default("")
+  saleValue   Float    @default(0)
+  soldAt      DateTime?
+  // ---- Tracking ----
+  utmSource   String   @default("")
+  utmMedium   String   @default("")
+  utmCampaign String   @default("")
+  utmContent  String   @default("")
+  landing     String   @default("")  // landing page slug
+  refBy       String   @default("")  // ke refer korse (tar referral code)
+  referralCode String? @unique       // customer hole nijer code
+  tracking    String   @default("{}") // ip, user agent, fbc, fbp, eventId
+  capiSent    String   @default("")   // "Lead,Purchase"
+  emailOptOut Boolean  @default(false)
+  lastAiCall  DateTime?
+  createdAt   DateTime @default(now())
+  activities  LeadActivity[]
+}
+
+// Call log, note, WhatsApp/SMS - lead er timeline
+model LeadActivity {
+  id        String   @id @default(cuid())
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  leadId    String
+  lead      Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  type      String   // CALL | NOTE | WHATSAPP | SMS | STATUS | AUTO
+  outcome   String   @default("")
+  note      String   @default("")
+  by        String   @default("")
+  createdAt DateTime @default(now())
+}
+
+// Ad account er din-bhittik khoroch (mashik lav-loss er jonno)
+model AdDaily {
+  id        String  @id @default(cuid())
+  companyId String
+  company   Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  date      String  // YYYY-MM-DD
+  platform  String  @default("META")
+  spend     Float   @default(0)
+  leads     Int     @default(0)
+  messages  Int     @default(0)
+  clicks    Int     @default(0)
+
+  @@unique([companyId, date, platform])
+}
+
+// AI diye banano ek-offer ek-form landing page: /l/<slug>
+model LandingPage {
+  id        String   @id @default(cuid())
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  slug      String   @unique
+  title     String
+  content   String   @default("{}") // headline, sub, bullets, offer, cta, faq, urgency
+  questions String   @default("[]") // form er extra proshno
+  status    String   @default("DRAFT") // DRAFT | LIVE
+  views     Int      @default(0)
+  createdAt DateTime @default(now())
+}
+
+model Conversation {
+  id              String   @id @default(cuid())
+  companyId       String
+  company         Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  accountId       String
+  account         SocialAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  platform        String   // FACEBOOK (Messenger) | INSTAGRAM
+  externalId      String   @unique // accountId:participantId
+  participantId   String
+  participantName String   @default("")
+  lastMessageAt   DateTime @default(now())
+  unread          Boolean  @default(true)
+  needsHuman      Boolean  @default(false)
+  aiPaused        Boolean  @default(false) // manush kotha bolle AI chup
+  draft           String   @default("")
+  summary         String   @default("")
+  leadId          String?
+  messages        Message[]
+}
+
+model Message {
+  id             String   @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  externalId     String   @unique
+  fromPage       Boolean
+  text           String
+  status         String   @default("RECEIVED") // RECEIVED | SENT | FAILED
+  createdAt      DateTime @default(now())
+}
+
+model Report {
+  id        String   @id @default(cuid())
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  content   String
+  createdAt DateTime @default(now())
+}
+
+model ActivityLog {
+  id        String   @id @default(cuid())
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  agent     String
+  message   String
+  createdAt DateTime @default(now())
+}
+
+// Email campaign (newsletter / offer) - lead ba customer der
+model EmailCampaign {
+  id        String   @id @default(cuid())
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  subject   String
+  body      String   // plain text / simple markdown, {name} placeholder
+  audience  String   @default("ALL") // ALL | CUSTOMERS | OPEN | HOT
+  status    String   @default("DRAFT") // DRAFT | SENDING | SENT
+  sent      Int      @default(0)
+  failed    Int      @default(0)
+  opens     Int      @default(0)
+  clicks    Int      @default(0)
+  sentAt    DateTime?
+  createdAt DateTime @default(now())
+}
+
+// Online payment (SSLCommerz)
+model Payment {
+  id        String   @id @default(cuid())
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  leadId    String?
+  productId String?
+  name      String   @default("")
+  phone     String   @default("")
+  email     String   @default("")
+  purpose   String   @default("")
+  amount    Float
+  currency  String   @default("BDT")
+  status    String   @default("PENDING") // PENDING | PAID | FAILED | CANCELLED
+  gatewayUrl String  @default("")
+  valId     String   @default("")
+  cardType  String   @default("")
+  paidAt    DateTime?
+  createdAt DateTime @default(now())
+}
+
+// Online dokan er product / service
+model Product {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name        String
+  description String   @default("")
+  price       Float
+  imageFile   String   @default("")
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+}
+
+model Influencer {
+  id          String   @id @default(cuid())
+  companyId   String
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name        String
+  platform    String   @default("INSTAGRAM") // INSTAGRAM | FACEBOOK | YOUTUBE | TIKTOK
+  handle      String   @default("")
+  followers   Int      @default(0)
+  engagement  Float    @default(0) // %
+  niche       String   @default("")
+  contact     String   @default("")
+  fee         Float    @default(0)
+  code        String   @unique     // tracking code (lead.refBy)
+  status      String   @default("PROSPECT") // PROSPECT | CONTACTED | AGREED | LIVE | DONE | REJECTED
+  notes       String   @default("")
+  stats       String   @default("{}")
+  createdAt   DateTime @default(now())
+}
+
+model Competitor {
+  id        String   @id @default(cuid())
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name      String
+  igHandle  String   @default("")
+  fbPage    String   @default("")
+  website   String   @default("")
+  snapshot  String   @default("{}") // followers, recent posts
+  adsNotes  String   @default("")   // Ad Library theke paste kora ad
+  analysis  String   @default("")   // AI analysis
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+}
+
+// SEO: audit, keyword plan, blog post
+model SeoDoc {
+  id        String   @id @default(cuid())
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  kind      String   // AUDIT | KEYWORDS | BLOG | GBP_POST
+  title     String
+  content   String   // JSON
+  createdAt DateTime @default(now())
+}
