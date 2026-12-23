@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { Customers, Landing, MessagingSettings, Profit, SalesCrm } from "./growth";
+import { UgcFactory } from "./ugc";
 import { AdsChannels, Competitors, EmailMkt, Influencers, MoreSettings, Payments, Seo } from "./more";
 
 type Any = any;
@@ -21,6 +22,7 @@ const TABS = [
   ["channels", "Google, YouTube & TikTok"],
   ["influencers", "Influencer Marketing"],
   ["competitors", "Competitor Research"],
+  ["ugc", "UGC Video Factory"],
   ["seo", "SEO & Google Business"],
   ["email", "Email Marketing"],
   ["payments", "Payments & Online Shop"],
@@ -32,7 +34,7 @@ type Tab = (typeof TABS)[number][0];
 // Sidebar group: header e click korle khule/bondho hoy
 const GROUPS: { id: string; label: string; tabs: Tab[] }[] = [
   { id: "home", label: "Overview & Settings", tabs: ["overview", "accounts", "settings"] },
-  { id: "content", label: "Content & Posting", tabs: ["auto", "studio", "posts", "testpage", "seo", "email"] },
+  { id: "content", label: "Content & Posting", tabs: ["auto", "studio", "ugc", "posts", "testpage", "seo", "email"] },
   { id: "ads", label: "Campaign, Ads & Inbox", tabs: ["campaigns", "ads", "channels", "influencers", "competitors", "messages", "inbox"] },
   { id: "sales", label: "Leads, Sales & Profit", tabs: ["leads", "profit", "landing", "customers", "payments", "reports"] },
 ];
@@ -196,6 +198,7 @@ export default function Dashboard() {
         {tab === "influencers" && <Influencers {...p} />}
         {tab === "competitors" && <Competitors {...p} />}
         {tab === "seo" && <Seo {...p} />}
+        {tab === "ugc" && <UgcFactory {...p} />}
         {tab === "email" && <EmailMkt {...p} />}
         {tab === "payments" && <Payments {...p} />}
         {tab === "reports" && <Reports {...p} />}

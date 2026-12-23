@@ -29,6 +29,7 @@ import {
 } from "@/lib/google";
 import { setTikTokStatus, syncTikTok, tiktokOn } from "@/lib/tiktok";
 import { auditSite, keywordPlan, writeBlog } from "@/lib/seo";
+import { ffmpegOk, isRunning, queueCommand, queueVideos, removeOutputs, writeHooks } from "@/lib/ugc";
 import { adLibraryUrl, analyzeCompetitor, igLookup, influencerCode, influencerPitch, influencerStats, refreshCompetitor } from "@/lib/research";
 import {
   PLATFORMS, STAGES, brandImage, generateCampaignPosts, log, quickPost, runAds, runAnalyst, runCommunity, runCreative,
@@ -426,10 +427,11 @@ auth("POST", "auto/generate", async ({ cid, body }) => generateBatch(cid, Number
 auth("POST", "upload", async ({ req }) => {
   const form = await req.formData();
   const file = form.get("file");
-  if (!(file instanceof File) || !(file.type.startsWith("image/") || file.type.startsWith("video/"))) throw new HttpError(400, "Image ba video din");
-  if (file.size > 200 * 1024 * 1024) throw new HttpError(400, "File 200MB er beshi");
-  const ext = file.name.split(".").pop() || (file.type.startsWith("video/") ? "mp4" : "jpg");
-  return { file: await saveMedia(Buffer.from(await file.arrayBuffer()), ext), type: file.type.startsWith("video/") ? "video" : "image" };
+  if (!(file instanceof File) || !(file.type.startsWith("image/") || file.type.startsWith("video/") || file.type.startsWith("audio/"))) throw new HttpError(400, "Image, video ba audio din");
+  if (file.size > 500 * 1024 * 1024) throw new HttpError(400, "File 500MB er beshi - choto/compress kore din");
+  const kind = file.type.startsWith("video/") ? "video" : file.type.startsWith("audio/") ? "audio" : "image";
+  const ext = file.name.split(".").pop() || (kind === "video" ? "mp4" : kind === "audio" ? "mp3" : "jpg");
+  return { file: await saveMedia(Buffer.from(await file.arrayBuffer()), ext), type: kind };
 });
 
 auth("POST", "studio/design", async ({ cid, body }) => {
@@ -1225,6 +1227,115 @@ auth("POST", "competitors/:id/refresh", async ({ cid, params }) => refreshCompet
 auth("POST", "competitors/:id/analyze", async ({ cid, params }) => analyzeCompetitor(cid, params.id));
 auth("DELETE", "competitors/:id", async ({ cid, params }) => { await prisma.competitor.deleteMany({ where: { id: params.id, companyId: cid } }); return { ok: true }; });
 
+
+// ================= UGC VIDEO FACTORY =================
+const UGC_LAYOUTS = ["SEQUENCE", "STACK", "SINGLE", "COMMAND"];
+const ugcData = (body: any) => {
+  const d: Record<string, unknown> = {};
+  for (const f of ["name", "product", "audience"]) if (typeof body[f] === "string") d[f] = body[f].slice(0, 500);
+  if (["English", "Banglish"].includes(body.language)) d.language = body.language;
+  if (UGC_LAYOUTS.includes(body.layout)) d.layout = body.layout;
+  if (body.count !== undefined) d.count = Math.max(1, Math.min(200, Math.round(Number(body.count) || 10)));
+  if (body.hookSec !== undefined) d.hookSec = Math.max(1, Math.min(10, Number(body.hookSec) || 3.5));
+  if (body.demoSec !== undefined) d.demoSec = Math.max(2, Math.min(180, Number(body.demoSec) || 10));
+  if (["BOTH", "HOOK", "CTA", "NONE"].includes(body.textMode)) d.textMode = body.textMode;
+  if (["TOP", "MIDDLE", "BOTTOM"].includes(body.textPos)) d.textPos = body.textPos;
+  if (typeof body.useFull === "boolean") d.useFull = body.useFull;
+  if (["UGC", "SIMPLE"].includes(body.style)) d.style = body.style;
+  if (typeof body.command === "string") d.command = body.command.slice(0, 2000);
+  const files = (x: unknown) => (Array.isArray(x) ? x.map(String).filter((n) => /^[\w.-]+$/.test(n)).slice(0, 50) : undefined);
+  if (files(body.reactions)) d.reactions = JSON.stringify(files(body.reactions));
+  if (files(body.demos)) d.demos = JSON.stringify(files(body.demos));
+  if (typeof body.music === "string" && (body.music === "" || /^[\w.-]+$/.test(body.music))) d.music = body.music;
+  if (Array.isArray(body.hooks)) {
+    d.hooks = JSON.stringify(body.hooks.map((h: any) => ({
+      hook: String(h.hook || "").trim().slice(0, 70), cta: String(h.cta || "").trim().slice(0, 40),
+      caption: String(h.caption || "").slice(0, 600), angle: String(h.angle || "").slice(0, 30),
+    })).filter((h: any) => h.hook).slice(0, 40));
+  }
+  return d;
+};
+auth("GET", "ugc/check", async () => ({ ffmpeg: await ffmpegOk() }));
+auth("GET", "ugc", async ({ cid }) => prisma.ugcBatch.findMany({ where: { companyId: cid }, orderBy: { createdAt: "desc" }, take: 50 }));
+auth("POST", "ugc", async ({ cid, body }) =>
+  prisma.ugcBatch.create({ data: { companyId: cid, name: need(body.name, "Batch er nam din").slice(0, 120), ...ugcData({ ...body, name: undefined }) } as any })
+);
+auth("GET", "ugc/:id", async ({ cid, params }) => {
+  const batch = await prisma.ugcBatch.findFirstOrThrow({ where: { id: params.id, companyId: cid } });
+  const videos = await prisma.ugcVideo.findMany({ where: { batchId: batch.id }, orderBy: { idx: "asc" } });
+  return { batch: { ...batch, running: isRunning(batch.id) }, videos };
+});
+auth("PATCH", "ugc/:id", async ({ cid, params, body }) => {
+  await prisma.ugcBatch.findFirstOrThrow({ where: { id: params.id, companyId: cid } });
+  return prisma.ugcBatch.update({ where: { id: params.id }, data: ugcData(body) });
+});
+auth("POST", "ugc/:id/hooks", async ({ cid, params, body }) => {
+  const b = await prisma.ugcBatch.findFirstOrThrow({ where: { id: params.id, companyId: cid } });
+  const hooks = await writeHooks(cid, { product: b.product, audience: b.audience, language: b.language, n: Number(body.n) || 20 });
+  return prisma.ugcBatch.update({ where: { id: b.id }, data: { hooks: JSON.stringify(hooks) } });
+});
+auth("POST", "ugc/:id/render", async ({ cid, params, body }) => {
+  const b = await prisma.ugcBatch.findFirstOrThrow({ where: { id: params.id, companyId: cid } });
+  if (!(await ffmpegOk())) throw new HttpError(400, "FFmpeg pawa jay nai - terminal e 'npm install' chalan, tarpor server restart");
+  const r = await queueVideos(b.id, Math.max(1, Math.min(200, Number(body.upto) || b.count)));
+  await log(cid, "UGC", `"${b.name}": ${r.queued} ta video banano shuru`);
+  return r;
+});
+auth("POST", "ugc/:id/command", async ({ cid, params, body }) => {
+  const b = await prisma.ugcBatch.findFirstOrThrow({ where: { id: params.id, companyId: cid } });
+  if (isRunning(b.id)) throw new HttpError(400, "Ekhon video banano cholche - shesh hok ba 'Thamao' chapun");
+  if (!(await ffmpegOk())) throw new HttpError(400, "FFmpeg pawa jay nai - 'npm install' chalan, tarpor server restart");
+  const r = await queueCommand(b.id, need(body.command, "Ki vabe edit korbe likhun"), Number(body.count) || 1);
+  await log(cid, "UGC", `"${b.name}": command diye ${r.queued} ta video banano shuru`);
+  return { queued: r.queued, titles: r.plans.map((p) => p.title) };
+});
+auth("POST", "ugc/:id/stop", async ({ cid, params }) => {
+  await prisma.ugcBatch.updateMany({ where: { id: params.id, companyId: cid, status: "RENDERING" }, data: { status: "DRAFT" } });
+  return { ok: true };
+});
+auth("POST", "ugc/:id/to-posts", async ({ cid, params, body }) => {
+  const b = await prisma.ugcBatch.findFirstOrThrow({ where: { id: params.id, companyId: cid } });
+  const platform = PLATFORMS.includes(body.platform) ? body.platform : "FACEBOOK";
+  if (platform === "LINKEDIN") throw new HttpError(400, "LinkedIn e video ekhono jay na - Facebook ba Instagram din");
+  const acc = await prisma.socialAccount.findFirst({ where: { companyId: cid, platform } });
+  const videos = await prisma.ugcVideo.findMany({
+    where: { batchId: b.id, status: "DONE", postId: "", ...(Array.isArray(body.ids) && body.ids.length ? { id: { in: body.ids.map(String) } } : {}) },
+    orderBy: { idx: "asc" },
+  });
+  const every = Math.max(1, Math.min(72, Number(body.everyHours) || 0));
+  let t = body.start ? new Date(body.start).getTime() : 0;
+  let n = 0;
+  for (const v of videos) {
+    const post = await prisma.post.create({
+      data: {
+        companyId: cid, accountId: acc?.id, platform, type: "REEL", videoFile: v.outFile,
+        caption: v.caption || v.hook, topic: v.hook.slice(0, 80),
+        scheduledAt: t ? new Date(t) : null, status: t ? "APPROVED" : "DRAFT",
+      },
+    });
+    await prisma.ugcVideo.update({ where: { id: v.id }, data: { postId: post.id } });
+    if (t && body.everyHours) t += every * 3600_000;
+    n++;
+  }
+  await log(cid, "UGC", `${n} ta UGC video post e gese (${platform}${t ? ", schedule" : ", draft"})`);
+  return { created: n };
+});
+auth("DELETE", "ugc/video/:vid", async ({ cid, params }) => ({ deleted: await removeOutputs({ id: params.vid, companyId: cid }) }));
+auth("POST", "ugc/:id/clear", async ({ cid, params }) => {
+  const b = await prisma.ugcBatch.findFirstOrThrow({ where: { id: params.id, companyId: cid } });
+  if (isRunning(b.id)) throw new HttpError(400, "Age 'Thamao' chapun, tarpor muchun");
+  const deleted = await removeOutputs({ batchId: b.id, companyId: cid });
+  await prisma.ugcBatch.update({ where: { id: b.id }, data: { status: "DRAFT", done: 0, failed: 0, lastError: "" } });
+  return { deleted };
+});
+auth("DELETE", "ugc/:id", async ({ cid, params }) => {
+  const b = await prisma.ugcBatch.findFirstOrThrow({ where: { id: params.id, companyId: cid } });
+  await prisma.ugcBatch.update({ where: { id: b.id }, data: { status: "DRAFT" } });
+  await removeOutputs({ batchId: b.id, companyId: cid });
+  await prisma.ugcBatch.delete({ where: { id: b.id } });
+  return { ok: true };
+});
+
 // ================= META WEBHOOK =================
 add("GET", "webhooks/meta", async ({ url }) => {
   const ok = url.searchParams.get("hub.mode") === "subscribe" && url.searchParams.get("hub.verify_token") === process.env.META_VERIFY_TOKEN;
@@ -1265,15 +1376,27 @@ async function processMetaWebhook(payload: any) {
 }
 
 // ================= MEDIA (public: Instagram er jonno) =================
-add("GET", "media/:file", async ({ params }) => {
-  try {
-    const buf = await readMedia(params.file);
-    return new Response(new Uint8Array(buf), {
-      headers: { "Content-Type": mediaMime(params.file), "Cache-Control": "public, max-age=31536000, immutable" },
+add("GET", "media/:file", async ({ params, req, url }) => {
+  let buf: Buffer;
+  try { buf = await readMedia(params.file); } catch { throw new HttpError(404, "File nai"); }
+  const headers: Record<string, string> = {
+    "Content-Type": mediaMime(params.file), "Cache-Control": "public, max-age=31536000, immutable", "Accept-Ranges": "bytes",
+  };
+  if (url.searchParams.get("download")) headers["Content-Disposition"] = `attachment; filename="${params.file}"`;
+  // video seek/play er jonno Range (Safari/iPhone e lage)
+  const range = req.headers.get("range");
+  const m = range?.match(/bytes=(\d*)-(\d*)/);
+  if (m && (m[1] || m[2])) {
+    const size = buf.length;
+    let start = m[1] ? parseInt(m[1], 10) : size - parseInt(m[2], 10);
+    let end = m[1] && m[2] ? parseInt(m[2], 10) : size - 1;
+    start = Math.max(0, start); end = Math.min(size - 1, end);
+    if (start > end) return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } });
+    return new Response(new Uint8Array(buf.subarray(start, end + 1)), {
+      status: 206, headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${size}`, "Content-Length": String(end - start + 1) },
     });
-  } catch {
-    throw new HttpError(404, "File nai");
   }
+  return new Response(new Uint8Array(buf), { headers: { ...headers, "Content-Length": String(buf.length) } });
 });
 
 // ================= ROUTER =================
