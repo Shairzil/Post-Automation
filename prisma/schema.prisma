@@ -109,6 +109,7 @@ model Company {
   influencers Influencer[]
   competitors Competitor[]
   seoDocs    SeoDoc[]
+  ugcBatches UgcBatch[]
 }
 
 model User {
@@ -485,5 +486,55 @@ model SeoDoc {
   kind      String   // AUDIT | KEYWORDS | BLOG | GBP_POST
   title     String
   content   String   // JSON
+  createdAt DateTime @default(now())
+}
+
+// UGC Video Factory: reaction + demo clip + AI hook diye onek 9:16 video
+model UgcBatch {
+  id        String   @id @default(cuid())
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name      String
+  product   String   @default("")
+  audience  String   @default("")
+  language  String   @default("English") // English | Banglish
+  layout    String   @default("COMMAND") // SEQUENCE (reaction -> demo) | STACK (upore-niche) | SINGLE (protiti clip alada video) | COMMAND (lekha nirdesh diye AI edit)
+  textMode  String   @default("NONE")     // BOTH | HOOK | CTA | NONE (video te lekha)
+  textPos   String   @default("TOP")      // TOP | MIDDLE | BOTTOM
+  useFull   Boolean  @default(false)      // clip pura length (max 3 min)
+  style     String   @default("UGC")      // UGC (zoom-cut + TikTok lekha) | SIMPLE
+  command   String   @default("")         // COMMAND layout: apnar lekha edit nirdesh
+  count     Int      @default(10)
+  hookSec   Float    @default(3.5)
+  demoSec   Float    @default(10)
+  reactions String   @default("[]") // media file list
+  demos     String   @default("[]")
+  music     String   @default("")
+  hooks     String   @default("[]") // [{hook, cta, caption, angle}]
+  status    String   @default("DRAFT") // DRAFT | RENDERING | DONE | FAILED
+  done      Int      @default(0)
+  failed    Int      @default(0)
+  lastError String   @default("")
+  createdAt DateTime @default(now())
+  videos    UgcVideo[]
+}
+
+model UgcVideo {
+  id        String   @id @default(cuid())
+  batchId   String
+  batch     UgcBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  companyId String
+  idx       Int
+  hook      String
+  cta       String   @default("")
+  caption   String   @default("")
+  angle     String   @default("")
+  reaction  String   @default("")
+  demo      String
+  outFile   String   @default("")
+  status    String   @default("PENDING") // PENDING | DONE | FAILED
+  error     String   @default("")
+  postId    String   @default("")
+  plan      String   @default("")   // COMMAND layout: AI er edit plan (JSON)
   createdAt DateTime @default(now())
 }

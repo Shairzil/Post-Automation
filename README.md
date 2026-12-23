@@ -422,6 +422,17 @@ Protita influencer er tracking code + link → oi link e lead/bikri/lav dekhay. 
 **Competitor** — Instagram stats, Meta Ad Library link (Bangladesh er commercial ad API te ashe na, tai oder ad paste korte hoy),
 AI bishleshon: positioning, hook, offer, faka jayga, apnar ki kora uchit.
 
+## UGC Video Factory (onek UGC video ek sathe)
+
+Content & Posting → **UGC Video Factory**. Prothome `npm install` (ffmpeg-static ashbe) + `npx prisma db push`.
+1. Notun batch → product/offer likhun.
+2. **Reaction clip** (manusher mukh, 3-6 s, 9:16) 3-5 ta ar **Demo clip** (product/app/office, 8-15 s) 3-5 ta upload.
+3. "AI diye 20 ta hook" → dorkar hole edit (line: `Hook | CTA | Caption`). Video te English/Banglish - Bangla horof bhange.
+4. **Pilot: 5 ta banao** → dekhun → valo hole **Shob 100 ta banao**. Background e chole, protiti video ~5-20 s.
+5. **Post e pathao**: Facebook/Instagram e draft ba X ghonta por por schedule (Reels). Download o kora jay.
+Combination = hook × reaction × demo (20 × 5 × 5 = 500 porjonto). Kono per-video API khoroch nai.
+FFmpeg na pele .env e `FFMPEG_PATH="C:\ffmpeg\bin\ffmpeg.exe"` din.
+
 ## Ja ekhono nai
 
 - LinkedIn Ads ar LinkedIn comment/DM (LinkedIn Marketing API approval lage)

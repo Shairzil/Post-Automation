@@ -37,7 +37,7 @@ async function googleFont(family: string, weight: number): Promise<ArrayBuffer |
   }
 }
 
-async function loadFonts(): Promise<FontDef[]> {
+export async function loadFonts(): Promise<FontDef[]> {
   if (g.hxFonts3?.length) return g.hxFonts3;
   const out: FontDef[] = [];
   const add = async (family: string, weight: 400 | 700 | 800, name = "HX") => {

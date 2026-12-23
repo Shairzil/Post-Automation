@@ -13,6 +13,7 @@ import { optimizeAds, syncAdStats } from "./ads";
 import { maybeAutoRun } from "./autopilot";
 import { runFollowUps } from "./growth";
 import { runAutoCalls } from "./calls";
+import { resumeBatches } from "./ugc";
 import { syncGoogleAds } from "./google";
 import { syncTikTok } from "./tiktok";
 
@@ -49,6 +50,9 @@ async function loop() {
       const companies = await prisma.company.findMany({ where: { followUpOn: true }, select: { id: true } });
       for (const c of companies) await safe("Follow-up", c.id, () => runFollowUps(c.id));
     }
+
+    // UGC video: server restart er por adha-shesh batch abar chalu
+    if (tick % 5 === 1) await resumeBatches().catch(() => {});
 
     // AI auto call: 2 minute por por (shokal 9 - rat 9)
     if (tick % 2 === 1) {
