@@ -433,9 +433,21 @@ Content & Posting → **UGC Video Factory**. Prothome `npm install` (ffmpeg-stat
 Combination = hook × reaction × demo (20 × 5 × 5 = 500 porjonto). Kono per-video API khoroch nai.
 FFmpeg na pele .env e `FFMPEG_PATH="C:\ffmpeg\bin\ffmpeg.exe"` din.
 
+## AI Video Maker (content likhle puro video)
+
+Content & Posting → **AI Video Maker**. `npm run dev` nijei database update kore (`prisma db push`).
+1. Content likhun (idea, offer, ba pura script) → **Creative** ba **UGC** bachun → **Video banao**.
+2. App nije: script (Groq) → voice → chobi/AI presenter → motion → Bangla caption → logo + CTA end card → mp4.
+3. Pochondo na hole "Script / scene edit" e kotha ba chobi bodle abar banan. Ja bodlan nai sheta notun kore banay na (abar taka kate na).
+- **Creative**: chobi te zoom/pan (motion free) ba "AI motion". Voice "Nai" dile shudhu lekha + music.
+- **UGC (free)**: phone-style voice-over + apnar nijer clip/AI chobi. Kotha bola AI presenter er jonno fal.ai lage (`USE_FAL="true"`, taka kate).
+- **Photo video**: 1 ta chobi + 1 ta audio (max 2 minute) dile chobir manush oi audio te kotha bole. Caption audio shune nije lekhe (Groq Whisper), sheshe logo + CTA card. **Stork** (15 second ~$0.07, Pro ~$0.14): shudhu mukh ar matha nore, prompt lage na. **WaveSpeed**: haat-shorir o nore, prompt e kemon kore bolbe likha jay. Duitar key: Settings > AI connection e boshan; 15 second ~$0.23 (Fast), ~$0.45 (480p), ~$0.90 (720p). Key chara "Shudhu zoom / pan" free.
+- **Free setup**: lekha = Groq, chobi = Cloudflare, voice = Azure Speech F0 (`AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`) ba Gemini.
+- Nijer product/app er chobi ba clip dile AI oigula thik scene e boshay.
+- Karo chobi presenter hisebe dile tar onumoti lagbe. AI presenter ke shotti customer/review hisebe dekhaben na.
+
 ## Ja ekhono nai
 
 - LinkedIn Ads ar LinkedIn comment/DM (LinkedIn Marketing API approval lage)
-- AI puro video banano (script + cover dey; video apnara upload korben)
 - Carousel **post** (organic) — carousel ad ache
 - Lead form e conditional prosno (uttor onujayi porer prosno bodlano) — eta Ads Manager e korte hobe

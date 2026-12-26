@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
+    "predev": "prisma db push",
     "dev": "next dev",
     "build": "prisma generate && next build",
     "start": "next start",

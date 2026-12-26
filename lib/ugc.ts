@@ -30,10 +30,10 @@ async function ffmpegBin() {
   return (ffPath = "ffmpeg"); // system e install thakle
 }
 
-export function run(args: string[], timeoutMs = 10 * 60_000, allowFail = false): Promise<string> {
+export function run(args: string[], timeoutMs = 10 * 60_000, allowFail = false, cwd?: string): Promise<string> {
   return new Promise(async (resolve, reject) => {
     const bin = await ffmpegBin();
-    const p = spawn(bin, args, { windowsHide: true });
+    const p = spawn(bin, args, { windowsHide: true, cwd });
     let err = "";
     p.stderr.on("data", (d) => { err += d.toString(); if (err.length > 200_000) err = err.slice(-100_000); });
     const t = setTimeout(() => { p.kill("SIGKILL"); reject(new Error("FFmpeg timeout")); }, timeoutMs);
