@@ -87,6 +87,9 @@ model Company {
   // ---- TikTok Ads ----
   tiktokToken     String  @default("")
   tiktokAdvertiserId String @default("")
+  // ---- WaveSpeed / Stork (Photo video) ----
+  waveKey         String  @default("")
+  storkKey        String  @default("")
   createdAt  DateTime @default(now())
 
   users      User[]
@@ -110,6 +113,7 @@ model Company {
   competitors Competitor[]
   seoDocs    SeoDoc[]
   ugcBatches UgcBatch[]
+  aiVideos   AiVideo[]
 }
 
 model User {
@@ -537,4 +541,37 @@ model UgcVideo {
   postId    String   @default("")
   plan      String   @default("")   // COMMAND layout: AI er edit plan (JSON)
   createdAt DateTime @default(now())
+}
+
+// AI Video Maker: apni content likhen -> AI script, chobi/presenter, voice, caption shoho puro video
+model AiVideo {
+  id         String   @id @default(cuid())
+  companyId  String
+  company    Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name       String
+  content    String                        // apnar lekha content / idea
+  mode       String   @default("CREATIVE") // CREATIVE (chobi + motion + voice) | UGC (AI presenter kotha bole) | PHOTO (nijer chobi + audio)
+  language   String   @default("Bangla")   // Bangla | Banglish | English
+  seconds    Int      @default(20)
+  aspect     String   @default("9:16")     // 9:16 | 1:1 | 16:9
+  voice      String   @default("FEMALE")   // FEMALE | MALE | NONE
+  motion     String   @default("PHOTO")    // PHOTO (chobi te zoom/pan, free) | AI (chobi theke AI video; PHOTO mode e: manush kotha bole)
+  captions   Boolean  @default(true)
+  aiLabel    Boolean  @default(true)       // "AI-generated" chinho (video + caption)
+  look       String   @default("")         // chobir style; PHOTO: manush ta kemon kore bolbe (prompt)
+  presenterFile String @default("")        // UGC/PHOTO: kar chobi kotha bolbe
+  audioFile  String   @default("")         // PHOTO: nijer audio (voice)
+  quality    String   @default("480")      // PHOTO: STORK | STORK_PRO (Stork) | FAST | 480 | 720 (WaveSpeed)
+  presenterDesc String @default("")        // chobi na dile AI ei bornona theke manush banay
+  media      String   @default("[]")       // nijer product/app er chobi ba clip
+  music      String   @default("")
+  script     String   @default("")         // JSON: {title, caption, cta, scenes[]}
+  assets     String   @default("{}")       // JSON: banano voice/chobi/clip (abar taka na katar jonno)
+  status     String   @default("DRAFT")    // DRAFT | RENDERING | DONE | FAILED
+  step       String   @default("")
+  progress   Int      @default(0)
+  outFile    String   @default("")
+  error      String   @default("")
+  postId     String   @default("")
+  createdAt  DateTime @default(now())
 }

@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Customers, Landing, MessagingSettings, Profit, SalesCrm } from "./growth";
 import { UgcFactory } from "./ugc";
+import { AiVideoMaker, VideoKey } from "./aivideo";
 import { AdsChannels, Competitors, EmailMkt, Influencers, MoreSettings, Payments, Seo } from "./more";
 
 type Any = any;
@@ -22,6 +23,7 @@ const TABS = [
   ["channels", "Google, YouTube & TikTok"],
   ["influencers", "Influencer Marketing"],
   ["competitors", "Competitor Research"],
+  ["aivideo", "AI Video Maker"],
   ["ugc", "UGC Video Factory"],
   ["seo", "SEO & Google Business"],
   ["email", "Email Marketing"],
@@ -34,7 +36,7 @@ type Tab = (typeof TABS)[number][0];
 // Sidebar group: header e click korle khule/bondho hoy
 const GROUPS: { id: string; label: string; tabs: Tab[] }[] = [
   { id: "home", label: "Overview & Settings", tabs: ["overview", "accounts", "settings"] },
-  { id: "content", label: "Content & Posting", tabs: ["auto", "studio", "ugc", "posts", "testpage", "seo", "email"] },
+  { id: "content", label: "Content & Posting", tabs: ["auto", "studio", "aivideo", "ugc", "posts", "testpage", "seo", "email"] },
   { id: "ads", label: "Campaign, Ads & Inbox", tabs: ["campaigns", "ads", "channels", "influencers", "competitors", "messages", "inbox"] },
   { id: "sales", label: "Leads, Sales & Profit", tabs: ["leads", "profit", "landing", "customers", "payments", "reports"] },
 ];
@@ -60,6 +62,8 @@ const toLocalInput = (d?: string | null) => {
   const x = new Date(d);
   return new Date(x.getTime() - x.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 };
+
+const dayTime = (d: string) => new Date(d).toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true });
 
 export default function Dashboard() {
   const [tab, setTab] = useState<Tab>("overview");
@@ -173,6 +177,8 @@ export default function Dashboard() {
         onClickCapture={(e) => {
           // jekono post er chobi te click -> boro kore dekhao
           const t = e.target as HTMLElement;
+          // date/time box er jekono jaygay click -> calendar khole
+          if (t instanceof HTMLInputElement && t.type === "datetime-local" && !t.disabled) { try { t.showPicker(); } catch { /* purono browser */ } return; }
           if (t.tagName !== "IMG" || t.closest("label,button,a")) return;
           const src = t.getAttribute("src") || "";
           if (!src.startsWith("/api/media/") && !src.startsWith("blob:")) return;
@@ -198,6 +204,7 @@ export default function Dashboard() {
         {tab === "influencers" && <Influencers {...p} />}
         {tab === "competitors" && <Competitors {...p} />}
         {tab === "seo" && <Seo {...p} />}
+        {tab === "aivideo" && <AiVideoMaker {...p} />}
         {tab === "ugc" && <UgcFactory {...p} />}
         {tab === "email" && <EmailMkt {...p} />}
         {tab === "payments" && <Payments {...p} />}
@@ -543,9 +550,16 @@ function ManualPost(p: P & { reload: () => Promise<unknown> }) {
   );
 }
 
+const SIZE_OPTS: [string, string][] = [["4:5", "4:5 — Facebook feed (bhalo)"], ["1:1", "1:1 — Square"], ["9:16", "9:16 — Story"], ["16:9", "16:9 — Chowra"]];
+/** chobir asol map theke size ber kore */
+const sizeOf = (img: HTMLImageElement) => SIZE_OPTS.map(([k]) => k).find((k) => { const [a, b] = k.split(":").map(Number); return Math.abs(img.naturalWidth / img.naturalHeight - a / b) < 0.02; }) || "";
+
 function PostCard({ post, reload, run, busy }: P & { post: Any; reload: () => Promise<unknown> }) {
   const [e, setE] = useState({ caption: post.caption, hashtags: post.hashtags, script: post.script, scheduledAt: toLocalInput(post.scheduledAt) });
   const locked = post.status === "PUBLISHED";
+  const [size, setSize] = useState("");
+  const timeChanged = !locked && e.scheduledAt !== toLocalInput(post.scheduledAt);
+  const timeLate = !!e.scheduledAt && new Date(e.scheduledAt).getTime() < Date.now();
   const k = (x: string) => x + post.id;
   const save = (extra: Any = {}) =>
     api(`posts/${post.id}`, { method: "PATCH", body: { ...e, scheduledAt: e.scheduledAt ? new Date(e.scheduledAt).toISOString() : null, ...extra } });
@@ -563,7 +577,7 @@ function PostCard({ post, reload, run, busy }: P & { post: Any; reload: () => Pr
         {post.videoFile ? (
           <video src={`/api/media/${post.videoFile}`} controls />
         ) : post.imageFile ? (
-          <img src={`/api/media/${post.imageFile}`} alt="" />
+          <img src={`/api/media/${post.imageFile}?v=3`} alt="" style={{ height: "auto", maxHeight: 340, objectFit: "contain" }} onLoad={(x) => setSize(sizeOf(x.currentTarget))} />
         ) : (
           <div className="ph">{post.type === "TEXT" ? "Text post" : post.type === "REEL" ? "Video upload korun" : "Image nai"}</div>
         )}
@@ -576,6 +590,15 @@ function PostCard({ post, reload, run, busy }: P & { post: Any; reload: () => Pr
             </div>
           ) : null;
         })()}
+        {!locked && post.imageFile && !post.videoFile && post.type !== "CAROUSEL" && (
+          <div style={{ width: 180 }}>
+            <label htmlFor={k("size")}>{busy === k("size") ? "Size bodlacche..." : "Post er size"}</label>
+            <select id={k("size")} value={size} disabled={!!busy} onChange={(x) => { const aspect = x.target.value; run(k("size"), async () => { await api(`posts/${post.id}/resize`, { body: { aspect } }); await reload(); }, `Size ${aspect} hoyeche`); }}>
+              {!size && <option value="">Onno size</option>}
+              {SIZE_OPTS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            </select>
+          </div>
+        )}
         {!locked && (
           <div className="row" style={{ marginTop: 8 }}>
             {post.type !== "TEXT" && (
@@ -615,12 +638,23 @@ function PostCard({ post, reload, run, busy }: P & { post: Any; reload: () => Pr
         {locked ? (
           <p className="small muted">Metrics: {post.metrics}</p>
         ) : (
+          <>
+          <label htmlFor={k("when")}>Kokhon post jabe (date o time)</label>
+          <div className="row">
+            <input id={k("when")} type="datetime-local" style={{ width: 230 }} value={e.scheduledAt} onChange={(x) => setE({ ...e, scheduledAt: x.target.value })} />
+            <b className="small">{e.scheduledAt ? dayTime(e.scheduledAt) : "Date deya nai"}</b>
+            {timeChanged && <span className="small" style={{ color: "var(--amber)" }}>Bodlano hoyeche — Save chapun</span>}
+            {timeLate && !timeChanged && <span className="small" style={{ color: "var(--amber)" }}>{post.status === "APPROVED" ? "Shomoy hoyeche — ektu por post hobe" : "Shomoy par hoye geche — notun date din"}</span>}
+          </div>
           <div className="row" style={{ marginTop: 10 }}>
-            <input type="datetime-local" style={{ width: 210 }} value={e.scheduledAt} onChange={(x) => setE({ ...e, scheduledAt: x.target.value })} />
-            <button className="btn" disabled={!!busy} onClick={() => run(k("save"), async () => { await save(); await reload(); }, "Save hoyeche")}>Save</button>
+            <button className={`btn ${timeChanged ? "primary" : ""}`} disabled={!!busy} onClick={() => run(k("save"), async () => {
+              if (timeChanged && timeLate) throw new Error("Shomoy par hoye geche - shamner date/time din");
+              await save(); await reload();
+            }, "Save hoyeche")}>Save</button>
             {post.status !== "APPROVED" ? (
               <button className="btn primary" disabled={!!busy} onClick={() => run(k("ap"), async () => {
                 if (!e.scheduledAt) throw new Error("Age schedule time din");
+                if (timeLate) throw new Error("Shomoy par hoye geche - shamner date/time din");
                 await save({ status: "APPROVED" }); await reload();
               }, "Approved — time hole auto post hobe")}>Approve & schedule</button>
             ) : (
@@ -634,6 +668,7 @@ function PostCard({ post, reload, run, busy }: P & { post: Any; reload: () => Pr
             </button>
             <button className="btn danger" onClick={() => confirm("Delete?") && run(k("del"), async () => { await api(`posts/${post.id}`, { method: "DELETE" }); await reload(); })}>Delete</button>
           </div>
+          </>
         )}
       </div>
     </div>
@@ -815,7 +850,7 @@ function AutoContent(p: P & { go: (t: Tab) => void }) {
   const a = d.analysis;
   const job = d.job;
   const save = (extra: Any = {}) => api("auto", { method: "PATCH", body: { settings: { ...s, times: String(s.times) }, ...extra } });
-  const total = count || s.perDay * s.daysAhead;
+  const total = Math.min(30, Math.max(1, count || s.perDay * s.daysAhead)); // ekbare shorboccho 30 ta
   const up = (key: "logoFile" | "styleRefFile", f?: File) => {
     if (!f) return;
     const fd = new FormData(); fd.set("file", f);
@@ -827,7 +862,7 @@ function AutoContent(p: P & { go: (t: Tab) => void }) {
       <div className="top">
         <h1>Auto Content Agent</h1>
         <div className={`switch ${d.on ? "on" : ""}`} onClick={() => p.run("aon", async () => {
-          if (!d.on && !confirm(`Autopilot ON korle shamner 3 diner post kome gele AI nije notun ${s.perDay * s.daysAhead} ta post banabe${s.autoApprove ? " ar nije post korbe" : " (Draft e rakhbe)"}. ON korben?`)) return;
+          if (!d.on && !confirm(`Autopilot ON korle shamner 3 diner post kome gele AI nije notun ${Math.min(30, s.perDay * s.daysAhead)} ta post banabe${s.autoApprove ? " ar nije post korbe" : " (Draft e rakhbe)"}. ON korben?`)) return;
           await save({ on: !d.on }); await load();
         })}><span className="track" /><b>Autopilot {d.on ? "ON" : "OFF"}</b></div>
       </div>
@@ -841,7 +876,7 @@ function AutoContent(p: P & { go: (t: Tab) => void }) {
             <select value={s.accountId} onChange={(e) => setS({ ...s, accountId: e.target.value })}>
               <option value="">(prothom ta)</option>{pages.map((x) => <option key={x.id} value={x.id}>{x.name}{x.externalId === "TEST" ? " (test)" : ""}</option>)}
             </select></div>
-          <div><label>Din e koyta post</label><input type="number" min={1} max={6} value={s.perDay} onChange={(e) => setS({ ...s, perDay: +e.target.value })} /></div>
+          <div><label>Din e koyta post (1-30)</label><input type="number" min={1} max={30} value={s.perDay || ""} onChange={(e) => setS({ ...s, perDay: Math.min(30, Math.max(0, Math.round(+e.target.value))) })} /></div>
           <div><label>Koto diner post ekbare</label><input type="number" min={1} max={30} value={s.daysAhead} onChange={(e) => setS({ ...s, daysAhead: +e.target.value })} /></div>
           <div><label>Post er shomoy (khali = AI best time)</label><input value={s.times} onChange={(e) => setS({ ...s, times: e.target.value })} placeholder="11:00, 20:00" /></div>
           <div><label>Design style</label><select value={s.style} onChange={(e) => setS({ ...s, style: e.target.value })}>{STYLE_OPTS.filter(([k]) => k !== "custom").map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
@@ -860,7 +895,7 @@ function AutoContent(p: P & { go: (t: Tab) => void }) {
         </div>
         <label className="check" style={{ display: "flex", marginTop: 8 }}>
           <input type="checkbox" checked={s.autoApprove} onChange={(e) => setS({ ...s, autoApprove: e.target.checked })} />
-          <span><b>Nije post korbe</b> (approve chara). Off thakle post Draft e thakbe, apni Posts tab e dekhe approve korben — prothom dike off rakhun.</span>
+          <span><b>Nije post korbe</b> (approve chara). Off thakle post Draft e thakbe, apni niche "Ready post" e dekhe approve korben — prothom dike off rakhun.</span>
         </label>
         <label className="check" style={{ display: "flex", marginTop: 6 }}>
           <input type="checkbox" checked={s.research} onChange={(e) => setS({ ...s, research: e.target.checked })} />
@@ -928,32 +963,145 @@ function AutoContent(p: P & { go: (t: Tab) => void }) {
             )}
             <div className="row">
               <label className="small">Koyta post:</label>
-              <input type="number" min={1} max={30} style={{ width: 90 }} value={count || s.perDay * s.daysAhead} onChange={(e) => setCount(+e.target.value)} />
+              <input type="number" min={1} max={30} style={{ width: 90 }} value={total} onChange={(e) => setCount(Math.min(30, +e.target.value))} />
               <button className="btn primary" disabled={!!p.busy} onClick={() => p.run("gen", async () => {
                 if (!confirm(`AI ${total} ta post design + caption kore schedule korbe (${s.autoApprove ? "nije post hobe" : "Draft e thakbe"}). Shuru korben?`)) return;
                 await save(); await api("auto/generate", { body: { count: total } }); await load();
               })}>Ekhoni {total} ta post banao</button>
             </div>
-            <p className="small muted">Protita Gemini design e kichu khoroch hote pare (Google AI Studio). Prothombar 2-4 ta diye test korun.</p>
+            <p className="small muted">Protita Gemini design e kichu khoroch hote pare (Google AI Studio). Prothombar 2-4 ta diye test korun. Ekbare shorboccho 30 ta; abar chaple porer faka shomoy theke boshe.</p>
           </>
         )}
       </div>
 
-      {/* ---- Upcoming ---- */}
-      <div className="card">
-        <div className="row between"><h2>Shamner post ({d.upcoming.length})</h2><button className="btn" onClick={() => p.go("posts")}>Posts tab e edit/approve</button></div>
-        <div className="grid g4">
-          {d.upcoming.map((u: Any) => (
-            <div key={u.id} style={{ background: "var(--panel2)", borderRadius: 8, padding: 8 }}>
-              {u.imageFile ? <img src={`/api/media/${u.imageFile}`} alt="" style={{ width: "100%", aspectRatio: "1", objectFit: "cover", borderRadius: 6 }} /> : <div className="ph" style={{ width: "100%", height: 120 }}>{u.platform}</div>}
-              <div className="small" style={{ marginTop: 6 }}><b>{u.topic}</b></div>
-              <div className="row between small"><span className="muted">{fmt(u.scheduledAt)}</span><span className={`tag ${u.status}`}>{u.status}</span></div>
+      {/* ---- Upcoming: date/time ekhanei bodlano jay ---- */}
+      <ScheduleEditor {...p} posts={d.upcoming} reload={load} />
+    </>
+  );
+}
+
+// Ready post er date/time bodlano: ekta ekta kore, ba select kore ekbare
+function ScheduleEditor(p: P & { go: (t: Tab) => void; posts: Any[]; reload: () => Promise<unknown> }) {
+  const [edits, setEdits] = useState<Record<string, string>>({}); // id -> notun datetime-local
+  const [sel, setSel] = useState<string[]>([]);
+  const [startAt, setStartAt] = useState("");
+  const [gap, setGap] = useState(30);
+  const { posts } = p;
+  const resize = (list: Any[], aspect: string) => {
+    const ok = list.filter((u) => u.imageFile && !u.videoFile && u.type !== "CAROUSEL");
+    // ek-i chobir FB + IG post ekbar bodlalei duitai bodlay
+    const uniq = ok.filter((u, i) => ok.findIndex((x) => x.imageFile === u.imageFile) === i);
+    if (!uniq.length) return p.notify("Chobi wala post select korun", true);
+    p.run("schsize", async () => {
+      let done = 0;
+      try { for (const u of uniq) { await api(`posts/${u.id}/resize`, { body: { aspect } }); done++; } } finally { await p.reload(); }
+      p.notify(`${done} ta post er size ${aspect} hoyeche`);
+    });
+  };
+  const timeOf = (u: Any) => edits[u.id] ?? toLocalInput(u.scheduledAt);
+  const changed = posts.filter((u) => edits[u.id] !== undefined && edits[u.id] !== toLocalInput(u.scheduledAt));
+  const picked = posts.filter((u) => sel.includes(u.id));
+  const toggle = (ids: string[]) => setSel((x) => (ids.every((i) => x.includes(i)) ? x.filter((i) => !ids.includes(i)) : [...new Set([...x, ...ids])]));
+
+  const days: [string, Any[]][] = [];
+  for (const u of posts) {
+    const day = new Date(u.scheduledAt).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+    if (days[days.length - 1]?.[0] === day) days[days.length - 1][1].push(u); else days.push([day, [u]]);
+  }
+
+  // select kora post gula: prothom shomoy theke X minute por por (ek-i chobir FB + IG post ek shathe thake)
+  const spread = () => {
+    if (!startAt) return p.notify("Prothom post er date/time din", true);
+    const next = { ...edits };
+    const keys: string[] = [];
+    for (const u of picked) {
+      const key = `${u.imageFile || u.id}|${u.scheduledAt}`;
+      if (!keys.includes(key)) keys.push(key);
+      next[u.id] = toLocalInput(new Date(new Date(startAt).getTime() + keys.indexOf(key) * gap * 60_000).toISOString());
+    }
+    setEdits(next);
+    p.notify(`${picked.length} ta post er notun shomoy boshlo — ekhon "Save" chapun`);
+  };
+  const send = async (items: Any[]) => {
+    const r = await api("auto/schedule", { body: { items } });
+    setEdits((x) => Object.fromEntries(Object.entries(x).filter(([id]) => !items.some((i) => i.id === id))));
+    await p.reload();
+    p.notify(`${r.updated} ta post update holo${r.skipped ? `, ${r.skipped} ta bad (age-i publish/delete hoyeche)` : ""}`);
+  };
+  const item = (u: Any, status?: string) => {
+    const t = edits[u.id];
+    if (t === "") throw new Error(`"${u.topic}" er date/time khali`);
+    return { id: u.id, ...(t && t !== toLocalInput(u.scheduledAt) ? { scheduledAt: new Date(t).toISOString() } : {}), ...(status ? { status } : {}) };
+  };
+  const setStatus = (list: Any[], status: string) => {
+    if (status === "APPROVED" && !confirm(`${list.length} ta post approve korle shomoy hole nije page e post hobe. Approve korben?`)) return;
+    p.run("schst", async () => { await send(list.map((u) => item(u, status))); setSel([]); });
+  };
+
+  return (
+    <div className="card">
+      <div className="row between">
+        <h2>4. Ready post — date & schedule ({posts.length})</h2>
+        <button className="btn" onClick={() => p.go("posts")}>Posts tab e caption edit</button>
+      </div>
+      {!posts.length ? <p className="muted">Kono post schedule e nai.</p> : (
+        <>
+          <p className="small muted" style={{ marginTop: -4 }}>Post er niche date/time bodle <b>Save</b> chapun. Onekgula ekbare bodlate select korun. Ek page e duita post er majhe kompokkhe 20 minute gap thake.</p>
+          <div className="row" style={{ position: "sticky", top: 0, zIndex: 5, background: "var(--panel)", padding: "8px 0", borderBottom: "1px solid var(--line)" }}>
+            <label className="check"><input type="checkbox" checked={picked.length === posts.length} onChange={() => setSel(picked.length === posts.length ? [] : posts.map((u) => u.id))} />Shob select</label>
+            {picked.length > 0 && (
+              <>
+                <span className="small"><b>{picked.length}</b> ta:</span>
+                <input type="datetime-local" aria-label="Prothom post er shomoy" style={{ width: 200 }} value={startAt} onChange={(e) => setStartAt(e.target.value)} />
+                <span className="small">theke</span>
+                <select aria-label="Koto por por" style={{ width: 170 }} value={gap} onChange={(e) => setGap(+e.target.value)}>
+                  {[20, 30, 45, 60, 120, 180, 240, 360, 720, 1440].map((x) => <option key={x} value={x}>{x < 60 ? `${x} minute` : `${x / 60} ghonta`} por por</option>)}
+                </select>
+                <button className="btn" onClick={spread}>Shomoy boshao</button>
+                <button className="btn" disabled={!!p.busy} onClick={() => setStatus(picked, "APPROVED")}>Approve</button>
+                <button className="btn" disabled={!!p.busy} onClick={() => setStatus(picked, "DRAFT")}>Draft koro</button>
+                <select aria-label="Post er size" style={{ width: 200 }} value="" disabled={!!p.busy} onChange={(e) => resize(picked, e.target.value)}>
+                  <option value="">{p.busy === "schsize" ? "Size bodlacche..." : "Size bodlao..."}</option>
+                  {SIZE_OPTS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </select>
+              </>
+            )}
+            {changed.length > 0 && (
+              <>
+                <button className="btn primary" disabled={!!p.busy} onClick={() => p.run("schsave", () => send(changed.map((u) => item(u))))}>{p.busy === "schsave" ? "Saving..." : `Save (${changed.length} ta change)`}</button>
+                <button className="btn" onClick={() => setEdits({})}>Batil</button>
+              </>
+            )}
+          </div>
+          {days.map(([day, list]) => (
+            <div key={day}>
+              <label className="check" style={{ display: "flex", margin: "14px 0 8px" }}>
+                <input type="checkbox" checked={list.every((u) => sel.includes(u.id))} onChange={() => toggle(list.map((u) => u.id))} />
+                <b>{day}</b><span className="muted">{list.length} ta post</span>
+              </label>
+              <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))" }}>
+                {list.map((u) => {
+                  const dirty = changed.includes(u), late = new Date(timeOf(u)).getTime() < Date.now();
+                  return (
+                    <div key={u.id} style={{ background: "var(--panel2)", borderRadius: 8, padding: 8, border: `1px solid ${dirty ? "var(--lime)" : "transparent"}` }}>
+                      <div className="row between small">
+                        <label className="check" style={{ margin: 0 }}><input type="checkbox" checked={sel.includes(u.id)} onChange={() => toggle([u.id])} />{u.platform}</label>
+                        <span className={`tag ${u.status}`}>{u.status}</span>
+                      </div>
+                      {u.imageFile ? <img src={`/api/media/${u.imageFile}?v=3`} alt="" loading="lazy" style={{ width: "100%", aspectRatio: "4 / 5", objectFit: "contain", background: "var(--bg)", borderRadius: 6, marginTop: 6 }} /> : <div className="ph" style={{ width: "100%", height: 120, marginTop: 6 }}>Chobi nai</div>}
+                      <div className="small" style={{ margin: "6px 0" }}><b>{u.topic}</b></div>
+                      <input type="datetime-local" aria-label={`${u.topic} date/time`} value={timeOf(u)} onChange={(e) => setEdits({ ...edits, [u.id]: e.target.value })} />
+                      {late && <div className="small" style={{ color: "var(--amber)", marginTop: 4 }}>{u.status === "APPROVED" && !dirty ? "Shomoy hoyeche — ektu por post hobe" : "Shomoy par hoye geche — notun date din"}</div>}
+                      <button className="btn" style={{ width: "100%", marginTop: 6 }} disabled={!!p.busy} onClick={() => setStatus([u], u.status === "APPROVED" ? "DRAFT" : "APPROVED")}>{u.status === "APPROVED" ? "Draft koro" : "Approve"}</button>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           ))}
-        </div>
-        {!d.upcoming.length && <p className="muted">Kono post schedule e nai.</p>}
-      </div>
-    </>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -996,7 +1144,7 @@ function TestPage(p: P & { go: (t: Tab) => void }) {
           <h2>Schedule e ache ({data.upcoming.length} ta)</h2>
           <table><tbody>{data.upcoming.map((u: Any) => (
             <tr key={u.id}>
-              <td style={{ width: 60 }}>{u.imageFile ? <img src={`/api/media/${u.imageFile}`} alt="" style={{ width: 48, height: 48, objectFit: "cover", borderRadius: 6 }} /> : <span className="tag">{u.type}</span>}</td>
+              <td style={{ width: 60 }}>{u.imageFile ? <img src={`/api/media/${u.imageFile}?v=3`} alt="" style={{ width: 48, height: 48, objectFit: "cover", borderRadius: 6 }} /> : <span className="tag">{u.type}</span>}</td>
               <td className="small">{(u.caption || u.topic).slice(0, 90)}</td>
               <td className="small" style={{ whiteSpace: "nowrap" }}><b>{fmt(u.scheduledAt)}</b></td>
             </tr>
@@ -1019,7 +1167,7 @@ function TestPage(p: P & { go: (t: Tab) => void }) {
               {post.caption}{post.hashtags ? `\n\n${post.hashtags}` : ""}
             </div>
             {post.videoFile ? <video src={`/api/media/${post.videoFile}`} controls style={{ width: "100%", display: "block", background: "#000" }} />
-              : post.imageFile ? <img src={`/api/media/${post.imageFile}`} alt="" style={{ width: "100%", display: "block" }} /> : null}
+              : post.imageFile ? <img src={`/api/media/${post.imageFile}?v=3`} alt="" style={{ width: "100%", display: "block" }} /> : null}
             <div style={{ display: "flex", justifyContent: "space-around", borderTop: "1px solid #ced0d4", padding: "8px 0", color: "#65676b", fontWeight: 600, fontSize: 14 }}>
               <span>👍 Like</span><span>💬 Comment</span><span>↗ Share</span>
             </div>
@@ -1498,7 +1646,7 @@ function CampaignBuilder(p: P & { pages: Any[]; onDone: () => Promise<unknown> }
               <div style={{ marginTop: 8 }}>
                 {cards.map((cd, i) => (
                   <div key={i} className="row" style={{ marginBottom: 8, alignItems: "flex-start" }}>
-                    {cd.imageFile ? <img src={`/api/media/${cd.imageFile}`} alt="" style={{ width: 90, height: 90, objectFit: "cover", borderRadius: 8 }} /> : <div className="ph" style={{ width: 90, height: 90 }}>Card {i + 1}</div>}
+                    {cd.imageFile ? <img src={`/api/media/${cd.imageFile}?v=3`} alt="" style={{ width: 90, height: 90, objectFit: "cover", borderRadius: 8 }} /> : <div className="ph" style={{ width: 90, height: 90 }}>Card {i + 1}</div>}
                     <div style={{ flex: 1 }}>
                       <input value={cd.headline} placeholder="Headline" onChange={(e) => setCards(cards.map((x, j) => (j === i ? { ...x, headline: e.target.value } : x)))} />
                       <input style={{ marginTop: 4 }} value={cd.description} placeholder="Description" onChange={(e) => setCards(cards.map((x, j) => (j === i ? { ...x, description: e.target.value } : x)))} />
@@ -1853,6 +2001,9 @@ document.getElementById("hx-lead").onsubmit = async (e) => {
         <h2>AI connection</h2>
         <p className="small">Lekha (caption, plan, reply): <b style={{ color: p.me.ai?.text ? "var(--lime)" : "var(--red)" }}>{p.me.ai?.text || "nai — .env e GROQ_API_KEY din"}</b>
           {" · "}Chobi (Gemini design): <b style={{ color: p.me.ai?.image ? "var(--lime)" : "var(--red)" }}>{p.me.ai?.image || "nai — .env e GEMINI_API_KEY din"}</b></p>
+        <VideoKey p={p} id="stork" />
+        <div style={{ height: 14 }} />
+        <VideoKey p={p} id="wavespeed" />
       </div>
       <div className="card">
         <h2>Brand profile (shob agent eta pore kaj kore)</h2>

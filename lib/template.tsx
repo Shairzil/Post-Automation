@@ -84,13 +84,15 @@ export type TemplateInput = {
   parentLine?: string; // "An ImPower Technologies Inc. company"
   body?: string; // chobir niche ek line (serif)
   cream?: string;
+  heroLabel?: string; // chobir niche choto lime lekha "HUMAN APPROVAL"
+  fullHero?: boolean; // chobi te nijei background/glow ache (heroImage) - gradient diye dhakte hoy na
 };
 
 const dataUrl = (b: Buffer, mime = "image/png") => `data:${mime};base64,${b.toString("base64")}`;
 
 /** Logo porishkar: kalo/sada background soriye sossho (transparent) kore, faka jayga kete, choto hole boro kore */
 const logoCache = new Map<string, Buffer>();
-async function cleanLogo(buf: Buffer): Promise<Buffer | null> {
+export async function cleanLogo(buf: Buffer): Promise<Buffer | null> {
   const key = `${buf.length}:${buf.subarray(0, 64).toString("base64")}`;
   if (logoCache.has(key)) return logoCache.get(key)!;
   try {
@@ -245,8 +247,8 @@ async function editorial(
   const longest = Math.max(...`${head}\n${acc}`.split(/\n/).map((x) => x.length), 1);
   // headline ar accent er mot lomba onujayi font size
   const total = head.length + acc.length;
-  let fs = (total > 70 ? 52 : total > 50 ? 60 : total > 34 ? 70 : 84) * scale;
-  if (wide) fs *= 0.85;
+  let fs = (total > 60 ? 46 : total > 44 ? 52 : 58) * scale;
+  if (wide) fs *= 0.62;
   if (longest > 40) fs *= 0.9;
   const series = `${(i.brand || "").toUpperCase()} / ${(i.series || "INSIGHT").toUpperCase()} / ${String(i.seriesNo ?? 1).padStart(2, "0")}`;
   const mono = hasFonts ? "Mono" : undefined;
@@ -258,6 +260,8 @@ async function editorial(
 
   const el = (
     <div style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", background: dark, position: "relative", padding: `${48 * scale}px ${pad}px ${52 * scale}px`, ...(display ? { fontFamily: display } : {}) }}>
+      {/* chowra (16:9) design e chobi dan pashe */}
+      {wide && bg ? <img src={bg} style={{ position: "absolute", right: 0, top: H * 0.05, width: W * 0.52, height: H * 0.62, objectFit: "cover" }} /> : null}
       {/* sukkho grid line */}
       <div style={{ position: "absolute", top: 0, bottom: 0, left: W * 0.34, width: 1, display: "flex", background: line }} />
       <div style={{ position: "absolute", top: 0, bottom: 0, left: W * 0.66, width: 1, display: "flex", background: line }} />
@@ -269,32 +273,34 @@ async function editorial(
       </div>
 
       {/* headline */}
-      <div style={{ display: "flex", flexDirection: "column", marginTop: 64 * scale, maxWidth: wide ? "62%" : "92%" }}>
+      <div style={{ display: "flex", flexDirection: "column", marginTop: (H > W ? 84 : 48) * scale, marginBottom: wide ? 20 * scale : 0, maxWidth: wide ? "46%" : "100%" }}>
         <div style={{ display: "flex", color: cream, fontSize: fs, lineHeight: 1.08, letterSpacing: 1 * scale }}>{head}</div>
         {acc ? <div style={{ display: "flex", color: accent, fontSize: fs, lineHeight: 1.08, letterSpacing: 1 * scale, marginTop: 4 * scale }}>{acc}</div> : null}
       </div>
-      <div style={{ display: "flex", height: 1, background: line, marginTop: 44 * scale }} />
+      {wide ? null : <div style={{ display: "flex", height: 1, background: line, marginTop: (H > W ? 60 : 30) * scale }} />}
 
       {/* majher 3D chobi */}
       <div style={{ display: "flex", flex: 1, position: "relative", marginLeft: -pad, marginRight: -pad }}>
-        {bg ? <img src={bg} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", objectFit: "cover" }} /> : null}
-        <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: "28%", display: "flex", backgroundImage: `linear-gradient(to bottom, ${dark}, ${dark}00)` }} />
-        <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: "28%", display: "flex", backgroundImage: `linear-gradient(to top, ${dark}, ${dark}00)` }} />
+        {bg && !wide ? <img src={bg} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", objectFit: "cover" }} /> : null}
+        {i.fullHero || wide ? null : <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: "28%", display: "flex", backgroundImage: `linear-gradient(to bottom, ${dark}, ${dark}00)` }} />}
+        {i.fullHero || wide ? null : <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: "28%", display: "flex", backgroundImage: `linear-gradient(to top, ${dark}, ${dark}00)` }} />}
+        {i.heroLabel && H > W ? <div style={{ position: "absolute", bottom: 14 * scale, left: 0, right: 0, display: "flex", justifyContent: "center", color: accent, fontSize: 20 * scale, letterSpacing: 2 * scale, ...(mono ? { fontFamily: mono } : {}) }}>{i.heroLabel.toUpperCase()}</div> : null}
       </div>
+      {wide ? null : <div style={{ display: "flex", height: 1, background: line, marginBottom: (H > W ? 60 : 28) * scale }} />}
 
       {i.body ? (
-        <div style={{ display: "flex", color: cream, fontSize: 24 * scale, lineHeight: 1.4, marginBottom: 28 * scale, maxWidth: "88%", ...(hasFonts ? { fontFamily: "Serif" } : {}) }}>{i.body}</div>
+        <div style={{ display: "flex", color: cream, fontSize: 27 * scale, lineHeight: 1.45, marginBottom: (H > W ? 64 : 28) * scale, maxWidth: wide ? "46%" : "80%", ...(hasFonts ? { fontFamily: "Serif" } : {}) }}>{i.body}</div>
       ) : null}
       {/* nicher ongsho */}
       <div style={{ display: "flex", height: 1, background: line }} />
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginTop: 26 * scale }}>
-        <div style={{ display: "flex", flexDirection: "column", gap: 24 * scale }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 * scale, color: cream, fontSize: 19 * scale, letterSpacing: 2 * scale, ...(mono ? { fontFamily: mono } : {}) }}>
-            {tag.map((t, k) => <div key={k} style={{ display: "flex" }}>{t.toUpperCase()}</div>)}
+        <div style={{ display: "flex", flexDirection: "column", gap: (H > W ? 44 : 26) * scale }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 * scale, fontSize: 17 * scale, letterSpacing: 1.5 * scale, ...(mono ? { fontFamily: mono } : {}) }}>
+            {tag.map((t, k) => <div key={k} style={{ display: "flex", color: k ? cream : grey }}>{t.toUpperCase()}</div>)}
           </div>
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 10 * scale }}>
-            {logo ? <img src={logo} style={{ height: 46 * scale, objectFit: "contain" }} /> : <div style={{ display: "flex", color: "#fff", fontSize: 44 * scale }}>{i.brand.toLowerCase()}</div>}
-            {i.parentLine ? <div style={{ display: "flex", color: grey, fontSize: 15 * scale, letterSpacing: 0.5 * scale, ...(mono ? { fontFamily: mono } : {}) }}>{i.parentLine}</div> : null}
+          <div style={{ display: "flex", alignItems: "center", gap: 20 * scale }}>
+            {logo ? <img src={logo} style={{ height: 34 * scale, objectFit: "contain" }} /> : <div style={{ display: "flex", color: "#fff", fontSize: 44 * scale }}>{i.brand.toLowerCase()}</div>}
+            {i.parentLine ? <div style={{ display: "flex", color: grey, fontSize: 13 * scale, letterSpacing: 0, ...(mono ? { fontFamily: mono } : {}) }}>{i.parentLine}</div> : null}
           </div>
         </div>
         {i.cta ? (

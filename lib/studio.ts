@@ -1,7 +1,10 @@
 // Post Studio: Gemini diye designed post (headline, card, logo soho), edit, chobi dekhe caption
 import type { Company } from "@prisma/client";
-import { chatJSON, cloudflareImage, generateImage, hasCloudflare, imageMode, isQuotaError, mediaMime, mediaRef, readMedia, saveMedia, visionJSON, type ImageRef } from "./ai";
-import { composeTemplate } from "./template";
+import { chatJSON, cloudflareImage, generateImage, hasCloudflare, imageMode, isQuotaError, mediaMime, mediaRef, readMedia, safeMediaName, saveMedia, uploadDir, visionJSON, type ImageRef } from "./ai";
+import { SIZES, composeTemplate } from "./template";
+import { ICONS, ICON_KEYS, heroImage, pickIcon } from "./hero";
+import { promises as fs } from "fs";
+import path from "path";
 import { prisma } from "./db";
 import { log } from "./agents";
 
@@ -34,15 +37,25 @@ export type DesignInput = {
   tagline?: string[];
   cta?: string;
   body?: string;
+  icon?: string; // hero.ts er icon (shield, medicine, shelf...)
+  label?: string; // icon er niche 2-3 word
 };
 
-type Copy = { headline: string; subline: string; points: string[]; accentLine?: string; series?: string; tagline?: string[]; cta?: string; body?: string };
+/** Idea/headline lekhar niyom - Auto Content ar Post Studio duitatei */
+export const COPY_RULES = `Niyom:
+- Headline + accentLine mile ekta purno, shohoj, grammar-thik English/Bangla bakko ba dui bakko hobe, shesh e dari. Alada alada keyword na ("AI SAVES SHELF" bhul, "YOUR STOCK EXPIRES SILENTLY." + "WE MAKE IT SPEAK." thik). Mot 9 word er beshi na.
+- Banano tottho EKDOM na: kono percentage, "double sales", client er nam, case study, testimonial, "limited spots" likhbe na jodi Brand/Offer/Focus e na thake.
+- cta protita post er bishoy onujayi alada hobe, 2-3 word. "FIND YOUR LEVEL" likhbe na.
+- icon: bishoy er shathe shobcheye mele emon ekta, shudhu ei list theke: ${ICON_KEYS.join(", ")}. Ek icon por por bar bar na.
+- label: icon er niche 2-3 word er lekha (jemon HUMAN APPROVAL, EXPIRY TRACKED).`;
+
+type Copy = { headline: string; subline: string; points: string[]; accentLine?: string; series?: string; tagline?: string[]; cta?: string; body?: string; icon?: string; label?: string };
 
 /** Headline na dile AI chhoto, punchy lekha banay */
 async function designCopy(c: Company, i: DesignInput): Promise<Copy> {
   const pts = (i.points || "").split(/\n|,/).map((x) => x.trim()).filter(Boolean).slice(0, 5);
   if (i.headline?.trim() && (i.style !== "editorial" || i.accentLine)) {
-    return { headline: i.headline.trim(), subline: "", points: pts, accentLine: i.accentLine, series: i.series, tagline: i.tagline, cta: i.cta, body: i.body };
+    return { headline: i.headline.trim(), subline: "", points: pts, accentLine: i.accentLine, series: i.series, tagline: i.tagline, cta: i.cta, body: i.body, icon: i.icon, label: i.label };
   }
   const r = await chatJSON<Copy>(
     "Tumi ekjon senior brand designer + copywriter (agency level). Bold, smart, short lekha dao. Banan ar grammar 100% thik rakhbe.",
@@ -53,13 +66,14 @@ Language on image: ${i.textLanguage}
 Style (Haeli-X brand er moto): chhoto, confident, smart statement + twist, dui line i dari (.) diye shesh.
 Udahoron: "WE DON'T AUTOMATE BROKEN BUSINESSES." + "WE REDESIGN THEM." | "FROM L0 TO L4." + "BY 2030." | "STOCK RUNS OUT SILENTLY." + "NOT ANYMORE."
 Generic sales kotha (jemon "AI SAVES MONEY", "TODAY") na.
-JSON: {"headline":"statement, 3-6 word, dari diye shesh","accentLine":"twist, 2-4 word, dari diye shesh","series":"1 word series nam (METHOD/AUTONOMY/PHARMACY/PLAYBOOK/INSIGHT)","body":"chobir niche 1 ta smart line, max 14 word, normal case","tagline":["2 line, max 4 word each - concept/index er moto"],"cta":"2-3 word, shesh word ta main (jemon FIND YOUR LEVEL, FIX IT FIRST, BOOK A DEMO)","subline":"max 8 word","points":["2-3 ta, max 3 word"]}`,
+${COPY_RULES}
+JSON: {"headline":"statement, 3-6 word, dari diye shesh","accentLine":"twist, 2-4 word, dari diye shesh","series":"1 word series nam (METHOD/AUTONOMY/PHARMACY/PLAYBOOK/INSIGHT)","body":"chobir niche 1 ta smart line, max 14 word, normal case","tagline":["2 line, max 4 word each - concept/index er moto"],"cta":"2-3 word, shesh word ta main","icon":"list theke 1 ta","label":"2-3 word","subline":"max 8 word","points":["2-3 ta, max 3 word"]}`,
     0.8
   );
   return {
     headline: i.headline?.trim() || r.headline || i.idea.slice(0, 40), accentLine: r.accentLine || "", series: r.series || "INSIGHT",
     tagline: (r.tagline || []).slice(0, 2), cta: r.cta || "", subline: r.subline || "", points: pts.length ? pts : (r.points || []).slice(0, 3),
-    body: r.body || "",
+    body: r.body || "", icon: r.icon, label: r.label,
   };
 }
 
@@ -96,16 +110,65 @@ function parentLine(c: Company) {
   }
 }
 
+// Editorial design er shob lekha + icon + seed chobir pashe .json e thake, jate pore onno size e hubohu same design banano jay
+type DesignSpec = {
+  headline: string; accentLine?: string; series?: string; seriesNo?: number; tagline?: string[]; cta?: string; body?: string;
+  icon: string; label: string; seed: number; colors: string; accent: string; parentLine: string; logoFile?: string;
+};
+const specPath = (file: string) => path.join(uploadDir(), `${safeMediaName(file)}.json`);
+const heroSize = (W: number, H: number): [number, number] => [W > H ? W * 0.52 : W, H * (W > H ? 0.62 : H > W ? 0.45 : 0.42)];
+
+async function renderSpec(c: Company, d: DesignSpec, aspect: string) {
+  const [W, H] = SIZES[aspect] || SIZES["4:5"];
+  const [hw, hh] = heroSize(W, H);
+  const logoFile = d.logoFile || c.logoFile;
+  const png = await composeTemplate({
+    background: await heroImage(d.icon, hw, hh, d.accent, d.seed), bgMime: "image/png",
+    headline: d.headline, accentLine: d.accentLine, brand: c.name, website: c.website,
+    logo: logoFile ? await readMedia(logoFile).catch(() => null) : null, logoMime: logoFile ? mediaMime(logoFile) : undefined,
+    colors: d.colors, aspect, editorial: true, fullHero: true, heroLabel: d.label, series: d.series, seriesNo: d.seriesNo,
+    tagline: d.tagline, cta: d.cta, parentLine: d.parentLine, body: d.body,
+  });
+  const file = await saveMedia(png, "png");
+  await fs.writeFile(specPath(file), JSON.stringify(d));
+  return file;
+}
+
+/** Same design, onno size. Editorial hole notun kore aanke; onno chobi hole kete na fele pashe/upore background rong diye bhore. */
+export async function resizeDesign(c: Company, file: string, aspect: string) {
+  const size = SIZES[aspect];
+  if (!size) throw new Error("Size thik na");
+  let spec: DesignSpec | null = null;
+  try { spec = JSON.parse(await fs.readFile(specPath(file), "utf8")); } catch { /* spec nai */ }
+  if (spec) return renderSpec(c, spec, aspect);
+  const sharp = (await import("sharp")).default;
+  const img = sharp(await readMedia(file)).rotate();
+  const [r, g, b] = await img.clone().toColourspace("srgb").removeAlpha().raw().toBuffer(); // kona r rong
+  const out = await img.resize({ width: size[0], height: size[1], fit: "contain", background: { r, g, b, alpha: 1 } }).png().toBuffer();
+  return saveMedia(out, "png");
+}
+
 async function templateDesign(c: Company, i: DesignInput, copy: Copy, layout: number) {
   const editorialMode = i.style === "editorial";
   const style = i.style === "custom" ? i.customStyle || "modern" : STYLES[i.style] || STYLES["dark-tech"];
   const accent = (c.brandColors.match(/#[0-9a-fA-F]{6}/g) || []).find((x) => parseInt(x.slice(1, 3), 16) + parseInt(x.slice(3, 5), 16) > 300) || "#C4F23C";
   const bgPrompt = editorialMode
-    ? `A single dramatic abstract 3D concept visual for: ${i.idea}. Visual metaphor (for example tangled grey wires turning into a clean glowing chip, a light trail rising across a dark perspective grid, scattered fragments assembling into order). Monochrome palette: ONLY glowing lime green (${accent}) light, white highlights and dark grey metal - no blue, no cyan, no pink, no red, no other colors. Subtle dark perspective grid floor, sparks and light trails, cinematic, photorealistic octane render, centered, pure black background with lots of empty black space. Absolutely no text, no letters, no numbers, no symbols, no logo.`
+    ? `A single dramatic abstract 3D concept visual for: ${i.idea}. Visual metaphor (one single large recognizable object that represents this exact topic). Monochrome palette: ONLY glowing lime green (${accent}) light, white highlights and dark grey metal - no blue, no cyan, no pink, no red, no other colors. Subtle dark perspective grid floor, sparks and light trails, cinematic, photorealistic octane render, centered, pure black background with lots of empty black space. Absolutely no text, no letters, no numbers, no symbols, no logo.`
     : `${i.idea}. Background visual for a premium social media marketing post. ${style}.${c.brandColors ? ` Color accents ${c.brandColors}.` : ""} Relevant objects or scene for the topic, cinematic lighting, high detail, depth of field, Bangladesh context if people appear. Leave calm dark empty space for text. Absolutely no text, no letters, no words, no logo, no watermark.`;
+  // Editorial: brand er neon icon app nije aanke (free, limit nai). Na parle ager moto Cloudflare chobi.
+  const seriesNo = editorialMode ? (await prisma.post.count({ where: { companyId: c.id } })) + 1 + layout : undefined;
+  if (editorialMode) {
+    const icon = pickIcon(copy.icon, `${copy.headline} ${copy.accentLine || ""} ${i.idea}`);
+    try {
+      return await renderSpec(c, {
+        headline: copy.headline, accentLine: copy.accentLine, series: copy.series, seriesNo, tagline: copy.tagline?.length ? copy.tagline : copy.points.slice(0, 2),
+        cta: copy.cta, body: copy.body, icon, label: copy.label?.trim() || ICONS[icon].label, seed: (Date.now() % 100000) + layout,
+        colors: c.brandColors, accent, parentLine: parentLine(c), logoFile: i.logoFile,
+      }, i.aspect);
+    } catch (e: any) { console.error("[hero]", e.message); }
+  }
   const bg = await cloudflareImage(bgPrompt);
   const logo = i.logoFile ? await readMedia(i.logoFile).catch(() => null) : null;
-  const seriesNo = editorialMode ? (await prisma.post.count({ where: { companyId: c.id } })) + 1 + layout : undefined;
   const png = await composeTemplate({
     background: bg.buffer, bgMime: bg.ext === "jpg" ? "image/jpeg" : "image/png",
     headline: copy.headline, subline: copy.subline, points: copy.points,

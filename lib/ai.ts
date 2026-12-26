@@ -11,19 +11,22 @@ type Msg = { role: "system" | "user" | "assistant"; content: string };
 
 const has = (k: string) => !!(process.env[k] || "").trim();
 
+/** fal.ai taka kate - .env e USE_FAL="true" na dile kothao use hoy na */
+export const falOn = () => has("FAL_KEY") && (process.env.USE_FAL || "").toLowerCase().trim() === "true";
+
 export const hasCloudflare = () => has("CLOUDFLARE_ACCOUNT_ID") && has("CLOUDFLARE_API_TOKEN");
 
 /** Chobi kon provider e: IMAGE_PROVIDER dile oita, na hole Gemini > OpenRouter > Cloudflare */
 export function imageMode(): "fal" | "gemini" | "openrouter" | "cloudflare" | "" {
   const pref = (process.env.IMAGE_PROVIDER || "").toLowerCase().trim();
-  if (pref === "fal" && has("FAL_KEY")) return "fal";
+  if (pref === "fal" && falOn()) return "fal";
   if (pref === "cloudflare" && hasCloudflare()) return "cloudflare";
   if (pref === "gemini" && has("GEMINI_API_KEY")) return "gemini";
   if (pref === "openrouter" && has("OPENROUTER_API_KEY")) return "openrouter";
-  if (has("FAL_KEY")) return "fal";
+  if (falOn()) return "fal";
+  if (hasCloudflare()) return "cloudflare"; // free
   if (has("GEMINI_API_KEY")) return "gemini";
   if (has("OPENROUTER_API_KEY")) return "openrouter";
-  if (hasCloudflare()) return "cloudflare";
   return "";
 }
 
@@ -31,6 +34,7 @@ export function imageMode(): "fal" | "gemini" | "openrouter" | "cloudflare" | ""
 export function aiProviders() {
   const m = imageMode();
   return {
+    fal: falOn(),
     text: has("GROQ_API_KEY") ? "Groq" : has("OPENROUTER_API_KEY") ? "OpenRouter" : "",
     image: m === "fal" ? `fal.ai (${process.env.FAL_IMAGE_MODEL || "nano-banana"})${hasCloudflare() ? " · credit shesh hole Cloudflare" : ""}` : m === "gemini" ? `Gemini${hasCloudflare() ? " (limit shesh hole Cloudflare)" : ""}` : m === "openrouter" ? "OpenRouter" : m === "cloudflare" ? "Cloudflare FLUX + Haeli-X template (free)" : "",
   };

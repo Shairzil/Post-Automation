@@ -3,9 +3,10 @@ import { prisma } from "@/lib/db";
 import {
   HttpError, clearCookie, createSession, getUser, hashPassword, logout, requireUser, sessionCookie, verifyPassword,
 } from "@/lib/auth";
-import { aiProviders, mediaMime, readMedia, saveMedia } from "@/lib/ai";
-import { STYLES, captionFromImage, designPost, editDesign } from "@/lib/studio";
-import { DEFAULT_SETTINGS, analyzePage, generateBatch, jobStatus, readSettings } from "@/lib/autopilot";
+import path from "path";
+import { aiProviders, mediaMime, readMedia, saveMedia, uploadDir } from "@/lib/ai";
+import { STYLES, captionFromImage, designPost, editDesign, resizeDesign } from "@/lib/studio";
+import { DEFAULT_SETTINGS, MAX_PER_DAY, analyzePage, generateBatch, jobStatus, readSettings } from "@/lib/autopilot";
 import { createHmac, timingSafeEqual } from "crypto";
 import { checkAccount, subscribePage } from "@/lib/social";
 import { exchangeCode, importPages, loginUrl, metaLoginEnabled, parseSignedRequest, readState } from "@/lib/meta-auth";
@@ -29,7 +30,10 @@ import {
 } from "@/lib/google";
 import { setTikTokStatus, syncTikTok, tiktokOn } from "@/lib/tiktok";
 import { auditSite, keywordPlan, writeBlog } from "@/lib/seo";
-import { ffmpegOk, isRunning, queueCommand, queueVideos, removeOutputs, writeHooks } from "@/lib/ugc";
+import { ffmpegOk, isRunning, probe, queueCommand, queueVideos, removeOutputs, writeHooks } from "@/lib/ugc";
+import { storkBalance, storkKeyOf } from "@/lib/stork";
+import { waveBalance, waveKeyOf } from "@/lib/wavespeed";
+import { PHOTO_MAX_SEC, SIZES as AI_VIDEO_SIZES, aiVideoBusy, cleanScript, estimate, makePresenter, missing, removeAiVideo, startAiVideo, writeScript } from "@/lib/aivideo";
 import { adLibraryUrl, analyzeCompetitor, igLookup, influencerCode, influencerPitch, influencerStats, refreshCompetitor } from "@/lib/research";
 import {
   PLATFORMS, STAGES, brandImage, generateCampaignPosts, log, quickPost, runAds, runAnalyst, runCommunity, runCreative,
@@ -95,7 +99,7 @@ add("POST", "auth/logout", async ({ req }) => {
 });
 
 // token/secret browser e puro pathabo na - shudhu "set ache" dekhabe
-const SECRET_FIELDS = ["capiToken", "waToken", "crmWebhookSecret", "smtpPass", "sslStorePass", "vapiKey", "tiktokToken"] as const;
+const SECRET_FIELDS = ["capiToken", "waToken", "crmWebhookSecret", "smtpPass", "sslStorePass", "vapiKey", "tiktokToken", "waveKey", "storkKey"] as const;
 function safeCompany<T extends Record<string, any>>(c: T) {
   const out: Record<string, any> = { ...c };
   for (const f of SECRET_FIELDS) out[f] = c[f] ? "••••" + String(c[f]).slice(-4) : "";
@@ -114,8 +118,32 @@ auth("GET", "auth/me", async ({ user }) => ({
   user: { id: user.id, name: user.name, email: user.email, role: user.role },
   company: safeCompany(user.company),
   metaLogin: metaLoginEnabled(),
-  ai: aiProviders(),
+  ai: { ...aiProviders(), wavespeed: !!waveKeyOf(user.company), stork: !!storkKeyOf(user.company) },
 }));
+
+// ================= PHOTO VIDEO KEY (WaveSpeed / Stork) =================
+const ownerOnly = (user: User) => { if (user.role !== "OWNER") throw new HttpError(403, "Shudhu owner change korte pare"); };
+for (const [name, field, keyOf, balanceOf] of [["wavespeed", "waveKey", waveKeyOf, waveBalance], ["stork", "storkKey", storkKeyOf, storkBalance]] as const) {
+  auth("GET", name, async ({ user }) => {
+    const key = keyOf(user.company);
+    return { balance: key ? await balanceOf(key) : null };
+  });
+  // age key ta test hoy, thik hole tobei save
+  auth("POST", name, async ({ cid, body, user }) => {
+    ownerOnly(user);
+    const key = need(body.key, "API key din");
+    if (!/^[\x21-\x7e]{10,300}$/.test(key)) throw new HttpError(400, "Key ta thik na - pura key copy kore boshan");
+    let balance: number | null;
+    try { balance = await balanceOf(key); } catch (e: any) { throw new HttpError(400, `Save hoy nai: ${e.message}`); }
+    await prisma.company.update({ where: { id: cid }, data: { [field]: key } as any });
+    return { balance };
+  });
+  auth("DELETE", name, async ({ cid, user }) => {
+    ownerOnly(user);
+    await prisma.company.update({ where: { id: cid }, data: { [field]: "" } as any });
+    return { ok: true };
+  });
+}
 
 // ================= COMPANY / TEAM =================
 auth("PATCH", "company", async ({ cid, body, user }) => {
@@ -359,11 +387,17 @@ auth("DELETE", "campaigns/:id", async ({ cid, params }) => {
 // ================= POSTS =================
 auth("GET", "posts", async ({ cid, url }) => {
   const status = url.searchParams.get("status");
-  return prisma.post.findMany({
-    where: { companyId: cid, ...(status ? { status } : {}) },
-    orderBy: [{ scheduledAt: "asc" }, { createdAt: "desc" }],
-    take: 200,
-  });
+  // baki post age (shomoy onujayi), tarpor publish howa gula (notun ta age) - din e 30 ta post holeo shamner gula hariye jabe na
+  const [open, done] = await Promise.all([
+    status === "PUBLISHED" ? [] : prisma.post.findMany({
+      where: { companyId: cid, status: status || { not: "PUBLISHED" } },
+      orderBy: [{ scheduledAt: "asc" }, { createdAt: "desc" }], take: 300,
+    }),
+    status && status !== "PUBLISHED" ? [] : prisma.post.findMany({
+      where: { companyId: cid, status: "PUBLISHED" }, orderBy: { publishedAt: "desc" }, take: 100,
+    }),
+  ]);
+  return [...open, ...done];
 });
 
 auth("POST", "posts", async ({ cid, body }) => {
@@ -388,9 +422,10 @@ auth("GET", "auto", async ({ cid }) => {
   let analysis = null;
   try { analysis = c.pageAnalysis ? JSON.parse(c.pageAnalysis) : null; } catch { /* ignore */ }
   const upcoming = await prisma.post.findMany({
-    where: { companyId: cid, status: { in: ["APPROVED", "DRAFT"] }, scheduledAt: { gt: new Date() } },
-    orderBy: { scheduledAt: "asc" }, take: 60,
-    select: { id: true, topic: true, imageFile: true, scheduledAt: true, status: true, platform: true },
+    // shomoy par howa Draft o thake, jate notun date deya jay
+    where: { companyId: cid, status: { in: ["APPROVED", "DRAFT"] }, scheduledAt: { not: null } },
+    orderBy: [{ scheduledAt: "asc" }, { createdAt: "asc" }], take: 300,
+    select: { id: true, topic: true, imageFile: true, videoFile: true, type: true, scheduledAt: true, status: true, platform: true },
   });
   return {
     settings: readSettings(c), on: c.autoContentOn, logoFile: c.logoFile, styleRefFile: c.styleRefFile,
@@ -404,7 +439,7 @@ auth("PATCH", "auto", async ({ cid, body }) => {
   if (body.settings && typeof body.settings === "object") {
     const cur = readSettings(c);
     const n = { ...cur, ...body.settings };
-    n.perDay = Math.min(6, Math.max(1, Number(n.perDay) || DEFAULT_SETTINGS.perDay));
+    n.perDay = Math.min(MAX_PER_DAY, Math.max(1, Math.round(Number(n.perDay)) || DEFAULT_SETTINGS.perDay));
     n.daysAhead = Math.min(30, Math.max(1, Number(n.daysAhead) || DEFAULT_SETTINGS.daysAhead));
     n.platforms = (Array.isArray(n.platforms) ? n.platforms : ["FACEBOOK"]).filter((x: string) => PLATFORMS.includes(x as any));
     if (!n.platforms.length) n.platforms = ["FACEBOOK"];
@@ -418,6 +453,37 @@ auth("PATCH", "auto", async ({ cid, body }) => {
   await prisma.company.update({ where: { id: cid }, data });
   if (typeof body.on === "boolean") await log(cid, "Auto Content", `Autopilot content ${body.on ? "ON" : "OFF"}`);
   return { ok: true };
+});
+
+// Ready post er date/time (ar approve/draft) ekbare onekgula bodlano
+auth("POST", "auto/schedule", async ({ cid, body }) => {
+  const items: any[] = Array.isArray(body.items) ? body.items : [];
+  if (!items.length) throw new HttpError(400, "Kono post select kora nai");
+  if (items.length > 300) throw new HttpError(400, "Ekbare 300 tar beshi na");
+  const posts = await prisma.post.findMany({ where: { companyId: cid, id: { in: items.map((x) => String(x?.id)) } } });
+  const changes: { id: string; data: { scheduledAt?: Date; status?: string } }[] = [];
+  for (const it of items) {
+    const post = posts.find((x) => x.id === String(it?.id));
+    if (!post || !["DRAFT", "APPROVED"].includes(post.status)) continue; // er moddhe publish/delete hoye geche
+    const data: { scheduledAt?: Date; status?: string } = {};
+    if (it.scheduledAt) {
+      const at = new Date(it.scheduledAt);
+      if (isNaN(at.getTime())) throw new HttpError(400, `"${post.topic}" er date thik na`);
+      if (at.getTime() < Date.now()) throw new HttpError(400, `"${post.topic}" er shomoy par hoye geche - shamner date/time din`);
+      data.scheduledAt = at;
+    }
+    if (["DRAFT", "APPROVED"].includes(it.status)) data.status = it.status;
+    const at = data.scheduledAt || post.scheduledAt;
+    if (data.status === "APPROVED" && post.status !== "APPROVED" && (!at || at.getTime() < Date.now()))
+      throw new HttpError(400, `"${post.topic}" er shomoy par hoye geche - age notun date/time din`);
+    if (Object.keys(data).length) changes.push({ id: post.id, data });
+  }
+  // status abar check: majhkhane publish hoye gele jate abar post na hoy
+  const res = await prisma.$transaction(changes.map((x) =>
+    prisma.post.updateMany({ where: { id: x.id, companyId: cid, status: { in: ["DRAFT", "APPROVED"] } }, data: x.data })));
+  const updated = res.reduce((t, r) => t + r.count, 0);
+  if (updated) await log(cid, "Auto Content", `${updated} ta post er schedule update holo`);
+  return { updated, skipped: items.length - updated };
 });
 
 auth("POST", "auto/analyze", async ({ cid }) => analyzePage(cid));
@@ -562,6 +628,18 @@ auth("PATCH", "posts/:id", async ({ cid, params, body }) => {
 auth("POST", "posts/:id/image", async ({ cid, params }) => {
   await ownPost(cid, params.id);
   return { file: await runCreative(params.id) };
+});
+
+// Same design, onno size (4:5, 1:1, 9:16, 16:9). Ek-i chobir FB + IG post ek shathe bodlay.
+auth("POST", "posts/:id/resize", async ({ cid, params, body }) => {
+  const p = await ownPost(cid, params.id);
+  if (p.status === "PUBLISHED") throw new HttpError(400, "Published post er size bodlano jay na");
+  if (!p.imageFile || p.videoFile || p.type === "CAROUSEL") throw new HttpError(400, "Shudhu ek chobir post er size bodlano jay");
+  if (!["1:1", "4:5", "9:16", "16:9"].includes(body.aspect)) throw new HttpError(400, "Size select korun");
+  const company = await prisma.company.findUniqueOrThrow({ where: { id: cid } });
+  const file = await resizeDesign(company, p.imageFile, body.aspect);
+  await prisma.post.updateMany({ where: { companyId: cid, imageFile: p.imageFile, status: { not: "PUBLISHED" }, type: { not: "CAROUSEL" } }, data: { imageFile: file } });
+  return { file };
 });
 
 auth("POST", "posts/:id/rewrite", async ({ cid, params }) => {
@@ -1333,6 +1411,119 @@ auth("DELETE", "ugc/:id", async ({ cid, params }) => {
   await prisma.ugcBatch.update({ where: { id: b.id }, data: { status: "DRAFT" } });
   await removeOutputs({ batchId: b.id, companyId: cid });
   await prisma.ugcBatch.delete({ where: { id: b.id } });
+  return { ok: true };
+});
+
+// ================= AI VIDEO MAKER (content likhle puro video) =================
+const mediaName = (x: unknown) => typeof x === "string" && /^[\w.-]+$/.test(x) && !x.includes("..");
+const aiVideoData = (body: any) => {
+  const d: Record<string, unknown> = {};
+  if (typeof body.name === "string" && body.name.trim()) d.name = body.name.trim().slice(0, 120);
+  if (typeof body.content === "string") d.content = body.content.trim().slice(0, 5000);
+  if (["CREATIVE", "UGC", "PHOTO"].includes(body.mode)) d.mode = body.mode;
+  if (["Bangla", "Banglish", "English"].includes(body.language)) d.language = body.language;
+  if (body.seconds !== undefined) d.seconds = Math.max(8, Math.min(60, Math.round(Number(body.seconds) || 20)));
+  if (typeof body.aspect === "string" && body.aspect in AI_VIDEO_SIZES) d.aspect = body.aspect;
+  if (["FEMALE", "MALE", "NONE"].includes(body.voice)) d.voice = body.voice;
+  if (["PHOTO", "AI"].includes(body.motion)) d.motion = body.motion;
+  if (["STORK", "STORK_PRO", "FAST", "480", "720"].includes(body.quality)) d.quality = body.quality;
+  for (const f of ["captions", "aiLabel"]) if (typeof body[f] === "boolean") d[f] = body[f];
+  for (const f of ["look", "presenterDesc"]) if (typeof body[f] === "string") d[f] = body[f].slice(0, 400);
+  if (body.music === "" || mediaName(body.music)) d.music = body.music;
+  if (Array.isArray(body.media)) d.media = JSON.stringify(body.media.filter(mediaName).slice(0, 12));
+  return d;
+};
+/** Nijer upload kora manusher chobi hole onumoti lagbe; AI banano presenter abar use kora jay */
+async function presenterData(cid: string, body: any) {
+  if (body.presenterFile === "") return { presenterFile: "" };
+  if (!mediaName(body.presenterFile)) return {};
+  const known = await prisma.aiVideo.findFirst({ where: { companyId: cid, presenterFile: body.presenterFile } });
+  if (!known && body.presenterOk !== true) throw new HttpError(400, "Chobir manush ti 18+ ar tar onumoti ache - eta tik din");
+  return { presenterFile: body.presenterFile as string };
+}
+/** Photo video: length = audio er length, voice shobshomoy ache */
+async function photoData(body: any, old?: { audioFile: string }) {
+  const d: Record<string, unknown> = { voice: "FEMALE" };
+  delete body.seconds;
+  if (!mediaName(body.audioFile) || body.audioFile === old?.audioFile) return d;
+  const p = await probe(path.join(uploadDir(), body.audioFile));
+  if (!p.audio || !p.dur) throw new HttpError(400, "Audio file ta pora jacche na - mp3/m4a/wav din");
+  if (p.dur > PHOTO_MAX_SEC) throw new HttpError(400, `Audio max ${PHOTO_MAX_SEC} second - eta ${Math.round(p.dur)} second`);
+  return { ...d, audioFile: body.audioFile, seconds: Math.ceil(p.dur) };
+}
+const ownAiVideo = (id: string, cid: string) => prisma.aiVideo.findFirstOrThrow({ where: { id, companyId: cid } });
+const idleAiVideo = async (id: string, cid: string) => {
+  const v = await ownAiVideo(id, cid);
+  if (v.status === "RENDERING" || aiVideoBusy(v.id)) throw new HttpError(400, "Video banano cholche - shesh hok ba 'Thamao' chepe ektu opekkha korun");
+  return v;
+};
+const aiVideoOut = (v: Awaited<ReturnType<typeof ownAiVideo>>, user: User) => {
+  const { assets, ...rest } = v;
+  void assets; // bhitorer jinish, page e lage na
+  return { ...rest, estimate: estimate(v), missing: missing(v, user.company) };
+};
+auth("GET", "aivideo", async ({ cid, user }) => (await prisma.aiVideo.findMany({ where: { companyId: cid }, orderBy: { createdAt: "desc" }, take: 50 })).map((v) => aiVideoOut(v, user)));
+auth("GET", "aivideo/:id", async ({ cid, params, user }) => aiVideoOut(await ownAiVideo(params.id, cid), user));
+auth("POST", "aivideo", async ({ cid, body, user }) => {
+  const photo = body.mode === "PHOTO";
+  if (photo) { need(body.presenterFile, "Chobi upload korun"); need(body.audioFile, "Audio upload korun"); }
+  const content = photo ? String(body.content || "").trim().slice(0, 5000) : need(body.content, "Content likhun");
+  const data = { ...aiVideoData(body), ...(await presenterData(cid, body)), ...(photo ? await photoData(body) : {}) };
+  const v = await prisma.aiVideo.create({ data: { name: content.replace(/\s+/g, " ").slice(0, 60) || "Photo video", ...data, content, companyId: cid } as any });
+  return aiVideoOut(v, user);
+});
+auth("PATCH", "aivideo/:id", async ({ cid, params, body, user }) => {
+  const v = await idleAiVideo(params.id, cid);
+  const mode = v.mode; // dhoron pore bodlano jay na
+  const data: Record<string, unknown> = { ...aiVideoData({ ...body, mode }), ...(await presenterData(cid, body)), ...(mode === "PHOTO" ? await photoData(body, v) : {}) };
+  if (mode !== "PHOTO" && data.content !== undefined) need(data.content, "Content likhun");
+  if (mode === "PHOTO" && ["audioFile", "language"].some((k) => data[k] !== undefined && data[k] !== (v as any)[k])) data.script = "";
+  else if (body.script) data.script = JSON.stringify(cleanScript(body.script, mode, JSON.parse(String(data.media || v.media)).length));
+  // content/dhoron/bhasha/length bodlale purono script ar mile na
+  else if (mode !== "PHOTO" && ["content", "mode", "language", "seconds"].some((k) => data[k] !== undefined && data[k] !== (v as any)[k])) data.script = "";
+  return aiVideoOut(await prisma.aiVideo.update({ where: { id: v.id }, data }), user);
+});
+auth("POST", "aivideo/:id/script", async ({ cid, params, user }) => {
+  const v = await idleAiVideo(params.id, cid);
+  const company = await prisma.company.findUniqueOrThrow({ where: { id: cid } });
+  const script = await writeScript(v, company);
+  return aiVideoOut(await prisma.aiVideo.update({ where: { id: v.id }, data: { script: JSON.stringify(script), error: "", ...(script.title ? { name: script.title } : {}) } }), user);
+});
+auth("POST", "aivideo/:id/presenter", async ({ cid, params, user }) => {
+  const v = await idleAiVideo(params.id, cid);
+  return aiVideoOut(await prisma.aiVideo.update({ where: { id: v.id }, data: { presenterFile: await makePresenter(v) } }), user);
+});
+auth("POST", "aivideo/:id/render", async ({ cid, params, user }) => {
+  const v = await idleAiVideo(params.id, cid);
+  if (!(await ffmpegOk())) throw new HttpError(400, "FFmpeg pawa jay nai - 'npm install' chalan, tarpor server restart");
+  const m = missing(v, user.company);
+  if (m) throw new HttpError(400, m);
+  const r = await prisma.aiVideo.update({ where: { id: v.id }, data: { status: "RENDERING", step: "Line e ache...", progress: 1, error: "" } });
+  startAiVideo(v.id);
+  return aiVideoOut(r, user);
+});
+auth("POST", "aivideo/:id/stop", async ({ cid, params }) => {
+  await prisma.aiVideo.updateMany({ where: { id: params.id, companyId: cid, status: "RENDERING" }, data: { status: "DRAFT", step: "" } });
+  return { ok: true };
+});
+auth("POST", "aivideo/:id/to-post", async ({ cid, params, body }) => {
+  const v = await ownAiVideo(params.id, cid);
+  if (v.status !== "DONE" || !v.outFile) throw new HttpError(400, "Age video banan");
+  const platform = body.platform === "INSTAGRAM" ? "INSTAGRAM" : "FACEBOOK";
+  const t = body.at ? new Date(body.at) : null;
+  if (t && isNaN(t.getTime())) throw new HttpError(400, "Shomoy thik na");
+  const acc = await prisma.socialAccount.findFirst({ where: { companyId: cid, platform } });
+  const caption = (JSON.parse(v.script || "{}").caption || v.name) + (v.aiLabel ? "\n\n(Video ti AI diye toiri) #AIgenerated" : "");
+  const post = await prisma.post.create({
+    data: { companyId: cid, accountId: acc?.id, platform, type: "REEL", videoFile: v.outFile, caption, topic: v.name.slice(0, 80), scheduledAt: t, status: t ? "APPROVED" : "DRAFT" },
+  });
+  await prisma.aiVideo.update({ where: { id: v.id }, data: { postId: post.id } });
+  await log(cid, "AI Video", `"${v.name}" post e gese (${platform}${t ? ", schedule" : ", draft"})`);
+  return { ok: true };
+});
+auth("DELETE", "aivideo/:id", async ({ cid, params }) => {
+  await prisma.aiVideo.updateMany({ where: { id: params.id, companyId: cid, status: "RENDERING" }, data: { status: "DRAFT" } });
+  await removeAiVideo(await ownAiVideo(params.id, cid));
   return { ok: true };
 });
 

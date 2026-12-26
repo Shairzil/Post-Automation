@@ -4,7 +4,7 @@ import { prisma } from "./db";
 import { chat, extractJson } from "./ai";
 import { graph, isTest } from "./social";
 import { log } from "./agents";
-import { captionFromImage, designPost } from "./studio";
+import { COPY_RULES, captionFromImage, designPost } from "./studio";
 
 export type AutoSettings = {
   accountId: string; // kon Facebook page
@@ -135,43 +135,74 @@ JSON (Bangla te lekho, chhoto):
 }
 
 // ================= 2. SLOT (kokhon post jabe) =================
+export const MAX_PER_DAY = 30; // din e shorboccho koyta post
+export const MAX_BATCH = 30; // ekbare shorboccho koyta post banabe
+const SLOT_GAP_MIN = 20; // Publisher ek page e 20 minute er kom gap e post kore na
+
+const toMin = (t: string) => { const [h, m] = t.split(":").map(Number); return h * 60 + m; };
+const toHHMM = (n: number) => `${String(Math.floor(n / 60)).padStart(2, "0")}:${String(n % 60).padStart(2, "0")}`;
+
+/** Din er shomoy list: deya/best time gula thake, baki gula shokal 8 - rat 11 er faka jaygay shoman bhabe boshe */
+export function dayTimes(base: string[], perDay: number): string[] {
+  const fixed = [...new Set(base.filter((t) => /^\d{1,2}:\d{2}$/.test(t)).map(toMin).filter((n) => n < 1440))]
+    .slice(0, Math.max(1, perDay)).sort((a, b) => a - b);
+  if (!fixed.length) fixed.push(toMin("11:00"));
+  const from = Math.min(toMin("08:00"), fixed[0]), to = Math.max(toMin("23:00"), fixed[fixed.length - 1]);
+  // prothom ar shesh onsho te kinar o (08:00 / 23:00) bebohar kora jay, majher onsho te na
+  const segs = [
+    { a: from, b: fixed[0], n: 0, kind: "start" },
+    ...fixed.slice(1).map((b, i) => ({ a: fixed[i], b, n: 0, kind: "mid" })),
+    { a: fixed[fixed.length - 1], b: to, n: 0, kind: "end" },
+  ];
+  const gapIfAdd = (x: (typeof segs)[number]) => (x.b - x.a) / (x.kind === "mid" ? x.n + 2 : x.n + 1);
+  for (let k = fixed.length; k < perDay; k++) segs.reduce((m, x) => (gapIfAdd(x) > gapIfAdd(m) ? x : m)).n++;
+  const out = [...fixed];
+  for (const x of segs) {
+    const step = (x.b - x.a) / (x.kind === "mid" ? x.n + 1 : Math.max(1, x.n));
+    for (let k = 1; k <= x.n; k++) out.push(Math.round(x.kind === "start" ? x.b - k * step : x.a + k * step));
+  }
+  return [...new Set(out)].sort((a, b) => a - b).map(toHHMM);
+}
+
 async function nextSlots(c: Company, s: AutoSettings, analysis: Analysis | null, count: number) {
-  const times = (s.times.length ? s.times : analysis?.bestTimes?.length ? analysis.bestTimes : ["11:00", "20:00"])
-    .filter((t) => /^\d{1,2}:\d{2}$/.test(t)).slice(0, Math.max(1, s.perDay));
-  while (times.length < s.perDay) times.push(["11:00", "15:00", "20:00", "22:00"][times.length] || "20:00");
-  times.sort();
-  // shesh scheduled post er pore theke
-  const last = await prisma.post.findFirst({
-    where: { companyId: c.id, status: { in: ["APPROVED", "DRAFT"] }, scheduledAt: { gt: new Date() } },
-    orderBy: { scheduledAt: "desc" },
+  const times = dayTimes(s.times.length ? s.times : analysis?.bestTimes?.length ? analysis.bestTimes : ["11:00", "20:00"], s.perDay);
+  const sign = s.tz.startsWith("-") ? -1 : 1;
+  const [h, m] = s.tz.slice(1).split(":").map(Number);
+  const ymdOf = (d: Date) => new Date(d.getTime() + sign * (h * 60 + (m || 0)) * 60_000).toISOString().slice(0, 10);
+
+  // age theke je shomoy gula te post ache segula bad, ar ek din e perDay er beshi na
+  const booked = await prisma.post.findMany({
+    where: { companyId: c.id, platform: { in: s.platforms }, status: { in: ["APPROVED", "DRAFT"] }, scheduledAt: { gt: new Date() } },
+    select: { scheduledAt: true, platform: true },
   });
-  const after = last?.scheduledAt && last.scheduledAt > new Date() ? last.scheduledAt : new Date(Date.now() + 30 * 60_000);
+  const taken = booked.map((b) => b.scheduledAt!.getTime());
+  const perDayCount = new Map<string, number>();
+  for (const b of booked) { const k = `${ymdOf(b.scheduledAt!)}|${b.platform}`; perDayCount.set(k, (perDayCount.get(k) || 0) + 1); }
+
+  const after = Date.now() + 30 * 60_000;
   const slots: Date[] = [];
-  const day = new Date(after);
-  for (let d = 0; slots.length < count && d < 120; d++) {
-    const local = new Date(day.getTime() + d * 86400_000);
-    // tz onujayi local tarikh
-    const sign = s.tz.startsWith("-") ? -1 : 1;
-    const [h, m] = s.tz.slice(1).split(":").map(Number);
-    const shifted = new Date(local.getTime() + sign * (h * 60 + (m || 0)) * 60_000);
-    const ymd = shifted.toISOString().slice(0, 10);
+  for (let d = 0; slots.length < count && d < 366; d++) {
+    const ymd = ymdOf(new Date(Date.now() + d * 86400_000));
+    let used = Math.max(0, ...s.platforms.map((pl) => perDayCount.get(`${ymd}|${pl}`) || 0));
     for (const t of times) {
-      const [hh, mm] = t.split(":");
-      const at = new Date(`${ymd}T${hh.padStart(2, "0")}:${mm}:00${s.tz}`);
-      if (at > after && slots.length < count) slots.push(at);
+      if (used >= s.perDay || slots.length >= count) break;
+      const at = new Date(`${ymd}T${t}:00${s.tz}`);
+      if (at.getTime() <= after || taken.some((x) => Math.abs(x - at.getTime()) < SLOT_GAP_MIN * 60_000)) continue;
+      slots.push(at);
+      used++;
     }
   }
   return slots;
 }
 
 // ================= 3. BATCH: idea -> design -> caption -> schedule =================
-type Idea = { topic: string; angle: string; headline: string; accentLine?: string; series?: string; tagline?: string[]; cta?: string; body?: string; points: string[]; pillar: string };
+type Idea = { topic: string; angle: string; headline: string; accentLine?: string; series?: string; tagline?: string[]; cta?: string; body?: string; icon?: string; label?: string; points: string[]; pillar: string };
 
 export async function generateBatch(companyId: string, count?: number) {
   if (jobs.get(companyId)?.running) throw new Error("Ekta batch already cholche");
   const c = await prisma.company.findUniqueOrThrow({ where: { id: companyId } });
   const s = readSettings(c);
-  const total = Math.min(30, Math.max(1, count || s.perDay * s.daysAhead));
+  const total = Math.min(MAX_BATCH, Math.max(1, count || s.perDay * s.daysAhead));
   jobs.set(companyId, { running: true, step: "Shuru", done: 0, total, made: 0, error: "", fails: 0, lastFail: "", startedAt: Date.now() });
 
   // background e cholbe
@@ -187,9 +218,16 @@ export async function generateBatch(companyId: string, count?: number) {
 
       setJob(companyId, { step: "Post idea banacche" });
       const recent = await prisma.post.findMany({ where: { companyId }, orderBy: { createdAt: "desc" }, take: 40, select: { topic: true } });
-      const ideasText = await chat([{
+      // 10 ta kore idea ney: ekbare 30 ta chaile AI kom dey ba lekha majhpothe kete jay
+      const ideas: Idea[] = [];
+      for (let round = 0; ideas.length < total && round < Math.ceil(total / 10) + 2; round++) {
+        const want = Math.min(10, total - ideas.length);
+        if (total > 10) setJob(companyId, { step: `Post idea banacche (${ideas.length}/${total})` });
+        const used = [...ideas.map((x) => x.topic), ...recent.map((r) => r.topic)].filter(Boolean).join(" | ").slice(0, 3000);
+        try {
+          const ideasText = await chat([{
         role: "user",
-        content: `Tumi ${c.name} er content strategist. ${total} ta notun Facebook post idea dao.
+        content: `Tumi ${c.name} er content strategist. ${want} ta notun Facebook post idea dao.
 Brand: ${c.industry} | Offer: ${c.offer} | Audience: ${c.audience}
 ${s.topics ? `Focus: ${s.topics}` : ""}
 Page analysis: ${analysis?.summary || ""}
@@ -197,12 +235,18 @@ Kaj kore: ${(analysis?.whatWorks || []).join("; ")}
 Bad dao: ${(analysis?.avoid || []).join("; ")}
 Pillars: ${(analysis?.pillars || []).map((p) => p.name).join(", ")}
 Trend: ${(analysis?.trends || []).join("; ")}
-Age kora topic (repeat korbe na): ${recent.map((r) => r.topic).filter(Boolean).join(" | ").slice(0, 1500)}
-Mix: education/tips, problem-solution, product/feature, social proof, offer/CTA - pillar gula ghuriye.
+Age kora topic (repeat korbe na): ${used}
+Mix: education/tips, problem-solution, product/feature, myth/bhul dharona, offer/CTA - pillar gula ghuriye.
 Image er lekha ${s.textLanguage} e. Headline = chhoto smart statement + twist, dui line i dari diye shesh (jemon "WE DON'T AUTOMATE BROKEN BUSINESSES." / "WE REDESIGN THEM.", "FROM L0 TO L4." / "BY 2030."). Generic "AI SAVES MONEY" type lekha na. Banan 100% thik.
-JSON: {"posts":[{"topic":"post ki niye (1 line, detail)","angle":"hook/angle","headline":"statement max 7 word","accentLine":"twist max 4 word","series":"1 word (METHOD/INSIGHT/PHARMACY...)","tagline":["max 4 word","max 4 word"],"cta":"2-3 word, shesh word main (FIND YOUR LEVEL)","body":"chobir niche 1 smart line, max 14 word","points":["..",".."],"pillar":"..."}]}`,
-      }], { json: true, temperature: 0.9 });
-      const ideas = (extractJson<{ posts: Idea[] }>(ideasText).posts || []).slice(0, total);
+${COPY_RULES}
+JSON: {"posts":[{"topic":"post ki niye (1 line, detail)","angle":"hook/angle","headline":"statement max 7 word","accentLine":"twist max 4 word","series":"1 word (METHOD/INSIGHT/PHARMACY...)","tagline":["max 4 word","max 4 word"],"cta":"2-3 word, shesh word main","icon":"list theke 1 ta","label":"2-3 word","body":"chobir niche 1 smart line, max 14 word","points":["..",".."],"pillar":"..."}]}`,
+          }], { json: true, temperature: 0.9 });
+          ideas.push(...(extractJson<{ posts: Idea[] }>(ideasText).posts || []).filter((x) => x?.topic).slice(0, want));
+        } catch (e) {
+          if (!ideas.length) throw e; // kichu idea thakle segula diyei kaj cholbe
+          break;
+        }
+      }
       if (!ideas.length) throw new Error("AI kono idea dey nai");
 
       const slots = await nextSlots(c, s, analysis, ideas.length);
@@ -217,7 +261,7 @@ JSON: {"posts":[{"topic":"post ki niye (1 line, detail)","angle":"hook/angle","h
           const fresh = await prisma.company.findUniqueOrThrow({ where: { id: companyId } });
           const { files } = await designPost(fresh, {
             idea: `${idea.topic}. ${idea.angle}`, headline: idea.headline, points: (idea.points || []).join(", "),
-            accentLine: idea.accentLine, series: idea.series, tagline: idea.tagline, cta: idea.cta, body: idea.body,
+            accentLine: idea.accentLine, series: idea.series, tagline: idea.tagline, cta: idea.cta, body: idea.body, icon: idea.icon, label: idea.label,
             style: s.style, aspect: s.aspect, textLanguage: s.textLanguage, count: 1,
             logoFile: fresh.logoFile, refFile: fresh.styleRefFile,
           });
@@ -226,7 +270,7 @@ JSON: {"posts":[{"topic":"post ki niye (1 line, detail)","angle":"hook/angle","h
             const a = accFor(pl);
             if (!a) continue;
             setJob(companyId, { step: `${k + 1}/${ideas.length}: ${pl} caption likhche` });
-            const cap = await captionFromImage(fresh, file, pl, `Post topic: ${idea.topic}. Angle: ${idea.angle}`).catch(() => ({ caption: idea.topic, hashtags: "" }));
+            const cap = await captionFromImage(fresh, file, pl, `Post topic: ${idea.topic}. Angle: ${idea.angle}. Banano percentage, client er nam, case study ba result likhbe na.`).catch(() => ({ caption: idea.topic, hashtags: "" }));
             await prisma.post.create({
               data: {
                 companyId, accountId: a.id, platform: pl, type: "IMAGE", stage: "AWARENESS",
