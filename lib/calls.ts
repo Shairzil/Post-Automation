@@ -2,6 +2,7 @@
 //  - VAPI: vapi.ai (assistant + phone number apnar Vapi dashboard e banano)
 //  - WEBHOOK: apnar nijer calling agent (jemon E:\Calling agent) - app lead pathay, agent call kore fol ferot dey
 import { createHmac } from "crypto";
+import { isSuppressed } from "./control";
 import type { Company, Lead } from "@prisma/client";
 import { prisma } from "./db";
 import { log } from "./agents";
@@ -25,6 +26,7 @@ export async function startAiCall(companyId: string, leadId: string, by = "") {
   const lead = await prisma.lead.findFirstOrThrow({ where: { id: leadId, companyId } });
   if (!callingOn(c)) throw new Error("AI calling set kora nai (Settings → AI calling)");
   if (!lead.phone) throw new Error("Lead er phone number nai");
+  if (await isSuppressed(companyId, lead.phone)) throw new Error("Ei number stop list e ache - call kora hoy nai");
   const vars = {
     name: lead.name, company: c.name, offer: c.offer, faq: c.faq.slice(0, 3000), lead_message: lead.message, source: lead.source,
   };

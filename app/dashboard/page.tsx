@@ -1,14 +1,16 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { Customers, Landing, MessagingSettings, Profit, SalesCrm } from "./growth";
 import { UgcFactory } from "./ugc";
 import { AiVideoMaker, VideoKey } from "./aivideo";
+import { AeoPanel, AgencyPanel, AlertsPanel, BookingPanel, CommandPanel, CrmImportPanel, ReleasePanel } from "./orbit";
 import { AdsChannels, Competitors, EmailMkt, Influencers, MoreSettings, Payments, Seo } from "./more";
 
 type Any = any;
 const TABS = [
   ["overview", "Overview"],
   ["auto", "Auto Content (AI)"],
+  ["status", "Draft / Scheduled / Posted"],
   ["studio", "Post Studio (Gemini)"],
   ["testpage", "Test Page (preview)"],
   ["messages", "Inbox (Messenger/IG)"],
@@ -31,12 +33,20 @@ const TABS = [
   ["reports", "Reports (Analyst)"],
   ["accounts", "Social Accounts"],
   ["settings", "Settings"],
+  ["command", "Command"],
+  ["release", "Mash er Approval & Budget"],
+  ["alerts", "Alerts & Audit"],
+  ["booking", "Appointment Booking"],
+  ["aeo", "AI Visibility (AEO/GEO)"],
+  ["crmimport", "CRM Import"],
+  ["agency", "Agency & Group"],
 ] as const;
 type Tab = (typeof TABS)[number][0];
 // Sidebar group: header e click korle khule/bondho hoy
 const GROUPS: { id: string; label: string; tabs: Tab[] }[] = [
+  { id: "control", label: "Control & Growth", tabs: ["command", "release", "alerts", "booking", "aeo", "crmimport", "agency"] },
   { id: "home", label: "Overview & Settings", tabs: ["overview", "accounts", "settings"] },
-  { id: "content", label: "Content & Posting", tabs: ["auto", "studio", "aivideo", "ugc", "posts", "testpage", "seo", "email"] },
+  { id: "content", label: "Content & Posting", tabs: ["status", "auto", "studio", "aivideo", "ugc", "posts", "testpage", "seo", "email"] },
   { id: "ads", label: "Campaign, Ads & Inbox", tabs: ["campaigns", "ads", "channels", "influencers", "competitors", "messages", "inbox"] },
   { id: "sales", label: "Leads, Sales & Profit", tabs: ["leads", "profit", "landing", "customers", "payments", "reports"] },
 ];
@@ -149,9 +159,16 @@ export default function Dashboard() {
       )}
       <aside className="side" hidden={sideHidden}>
         <div className="side-top">
-          <div className="logo">haeli<span>-</span>x</div>
+          <div className="logo">{me.company.whiteLabelName || <>haeli<span>-</span>x</>}</div>
           <button className="side-toggle" onClick={toggleSide} title="Sidebar bondho (Ctrl+B)" aria-label="Sidebar bondho"><PanelIcon /></button>
         </div>
+        {me.companies?.length > 1 && (
+          <select style={{ marginBottom: 10 }} value={me.company.id}
+            onChange={async (e) => { await api("access/switch", { body: { companyId: e.target.value } }); location.reload(); }}>
+            {me.companies.map((c: Any) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        )}
+        {me.openAlerts > 0 && <button className="nav" style={{ color: "var(--amber)" }} onClick={() => setTab("alerts")}>⚠ {me.openAlerts} ta alert</button>}
         {GROUPS.map((g) => {
           const open = openGroups.includes(g.id);
           const hasActive = g.tabs.includes(tab);
@@ -188,12 +205,20 @@ export default function Dashboard() {
         }}
       >
         {tab === "overview" && <Overview {...p} go={setTab} />}
+        {tab === "command" && <CommandPanel {...p} go={(t) => setTab(t as Tab)} />}
+        {tab === "release" && <ReleasePanel {...p} />}
+        {tab === "alerts" && <AlertsPanel {...p} />}
+        {tab === "booking" && <BookingPanel {...p} />}
+        {tab === "aeo" && <AeoPanel {...p} />}
+        {tab === "crmimport" && <CrmImportPanel {...p} />}
+        {tab === "agency" && <AgencyPanel {...p} />}
         {tab === "messages" && <Messages {...p} />}
         {tab === "studio" && <PostStudio {...p} go={setTab} />}
         {tab === "auto" && <AutoContent {...p} go={setTab} />}
         {tab === "testpage" && <TestPage {...p} go={setTab} />}
         {tab === "campaigns" && <Campaigns {...p} go={setTab} />}
         {tab === "posts" && <Posts {...p} />}
+        {tab === "status" && <PostStatus {...p} go={setTab} />}
         {tab === "ads" && <Ads {...p} />}
         {tab === "inbox" && <Inbox {...p} />}
         {tab === "leads" && <SalesCrm {...p} />}
@@ -482,6 +507,152 @@ function Posts(p: P) {
       </div>
       {list.map((post) => <PostCard key={post.id} post={post} reload={load} {...p} />)}
       {!list.length && <p className="muted">Kono post nai.</p>}
+    </>
+  );
+}
+
+// ======================= DRAFT / SCHEDULED / POSTED (ek nojore) =======================
+const STATUS_TABS: [string, string, string][] = [
+  ["DRAFT", "Draft", "Approve kora hoy nai - nije theke jabe na."],
+  ["APPROVED", "Scheduled", "Approve kora ache - shomoy hole nije page e jabe. App chalu thakte hobe."],
+  ["PUBLISHED", "Posted", "Page e chole geche. Link e chepe Facebook e dekhun."],
+  ["FAILED", "Failed", "Jay nai - karon dekhe thik korun, tarpor notun shomoy diye abar approve korun."],
+  ["UNKNOWN", "Jachai korun", "Gese kina nishchit na. Page dekhe 'Alerts & Audit' tab e janan - nije abar pathabe na."],
+];
+
+/** Kon token diye post jacche, thik ache kina - ar ekhanei bodlano */
+function TokenBar(p: P) {
+  const [accs, setAccs] = useState<Any[] | null>(null);
+  const [checks, setChecks] = useState<Record<string, { ok: boolean; message: string }>>({});
+  const [edit, setEdit] = useState("");
+  const [token, setToken] = useState("");
+  const load = useCallback(async () => {
+    const l = (await api("accounts")).filter((a: Any) => a.platform !== "LINKEDIN");
+    setAccs(l);
+    await Promise.all(l.map((a: Any) => api(`accounts/${a.id}/check`).then((r) => setChecks((x) => ({ ...x, [a.id]: r }))).catch(() => {})));
+  }, []);
+  useEffect(() => { load().catch(() => {}); }, [load]);
+  if (!accs) return null;
+  if (!accs.length) return <div className="card" style={{ borderColor: "var(--red)", padding: 12 }}>⚠ Kono Facebook page connect kora nai. <b>Social Accounts</b> e giye connect korun, na hole post jabe na.</div>;
+  return (
+    <div className="card" style={{ padding: 12, borderColor: accs.some((a) => checks[a.id] && !checks[a.id].ok) ? "var(--red)" : "var(--line)" }}>
+      {accs.map((a) => {
+        const c = checks[a.id];
+        return (
+          <div key={a.id} style={{ padding: "4px 0" }}>
+            <div className="row between">
+              <div><span className="tag">{a.platform}</span> <b>{a.name}</b>{" "}
+                <span className="small" style={{ color: !c ? "var(--muted)" : c.ok ? "var(--lime)" : "var(--red)" }}>{!c ? "Token check korche..." : `${c.ok ? "✓" : "⚠"} ${c.message}`}</span></div>
+              {a.externalId !== "TEST" && <button className={`btn ${c && !c.ok ? "primary" : ""}`} onClick={() => { setEdit(edit === a.id ? "" : a.id); setToken(""); }}>{edit === a.id ? "Bondho koro" : "Token update"}</button>}
+            </div>
+            {edit === a.id && (
+              <div className="row" style={{ marginTop: 8 }}>
+                <input type="password" autoComplete="off" aria-label="Notun access token" style={{ flex: 1, minWidth: 260 }} value={token} onChange={(e) => setToken(e.target.value)} placeholder="Notun User token paste korun" />
+                <button className="btn primary" disabled={!!p.busy || !token.trim()} onClick={() => p.run("tokup", async () => {
+                  await api(`accounts/${a.id}`, { method: "PATCH", body: { accessToken: token } });
+                  setEdit(""); setToken(""); await load();
+                }, "Token update hoyeche - shob post ekhon eita diye jabe")}>{p.busy === "tokup" ? "Check korche..." : "Save"}</button>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function PostStatus(p: P & { go: (t: Tab) => void }) {
+  const [list, setList] = useState<Any[] | null>(null);
+  const [st, setSt] = useState("DRAFT");
+  const [open, setOpen] = useState("");
+  const load = useCallback(() => api("posts").then(setList), []);
+  // post hoye gele nije bodle jay
+  useEffect(() => {
+    load().catch(() => {});
+    const t = setInterval(() => load().catch(() => {}), 20000);
+    return () => clearInterval(t);
+  }, [load]);
+  if (!list) return <p className="muted">Loading...</p>;
+  const of = (x: string) => list.filter((u) => u.status === x);
+  const rows = of(st);
+  const next = of("APPROVED").find((u) => u.scheduledAt && new Date(u.scheduledAt).getTime() > Date.now());
+  const late = (u: Any) => u.scheduledAt && new Date(u.scheduledAt).getTime() < Date.now();
+  const link = (u: Any) => (u.platform === "FACEBOOK" && /^[\d_]+$/.test(u.externalId || "") ? `https://www.facebook.com/${u.externalId}` : "");
+
+  const postNow = (u: Any) => {
+    if (!confirm(`"${u.topic}" ekhoni ${u.platform} page e post korben? Caption ta dekhe niyechen to?`)) return;
+    p.run("now" + u.id, async () => { try { await api(`posts/${u.id}/publish`, { body: {} }); } finally { await load(); } }, "Post hoye geche! Posted e dekhun.");
+  };
+  const approve = (u: Any) => {
+    if (!u.scheduledAt || late(u)) { setOpen(u.id); return p.notify("Shomoy par hoye geche - notun date/time diye Approve korun", true); }
+    if (!confirm(`"${u.topic}" ${dayTime(u.scheduledAt)} e nije post hobe. Approve korben?`)) return;
+    p.run("ap" + u.id, async () => { await api(`posts/${u.id}`, { method: "PATCH", body: { status: "APPROVED" } }); await load(); }, "Approved - Scheduled e gelo");
+  };
+  // Failed gula: 10 minute por theke, 30 minute por por, onno scheduled post er faka jaygay
+  const retryAll = () => {
+    if (!confirm(`${rows.length} ta failed post 30 minute por por abar pathano hobe (10 minute por theke). Caption gula thik ache to?`)) return;
+    p.run("retry", async () => {
+      const taken = of("APPROVED").map((u) => new Date(u.scheduledAt).getTime());
+      let t = Date.now() + 10 * 60_000;
+      try {
+        for (const u of rows) {
+          while (taken.some((x) => Math.abs(x - t) < 20 * 60_000)) t += 10 * 60_000;
+          await api(`posts/${u.id}`, { method: "PATCH", body: { status: "APPROVED", scheduledAt: new Date(t).toISOString() } });
+          t += 30 * 60_000;
+        }
+      } finally { await load(); }
+      setSt("APPROVED");
+    }, "Abar schedule hoyeche");
+  };
+
+  return (
+    <>
+      <div className="top">
+        <h1>Draft / Scheduled / Posted</h1>
+        <span className="small muted">{next ? <>Porer post: <b>{next.topic || next.platform}</b> — {fmt(next.scheduledAt)}</> : "Shamne kono scheduled post nai"}</span>
+      </div>
+      <TokenBar {...p} />
+      <div className="row" role="tablist" style={{ marginBottom: 14 }}>
+        {STATUS_TABS.map(([k, l]) => (
+          <button key={k} role="tab" aria-selected={st === k} className={`btn ${st === k ? "primary" : ""}`} onClick={() => { setSt(k); setOpen(""); }}
+            style={k === "FAILED" && st !== k && of(k).length ? { color: "var(--red)", borderColor: "var(--red)" } : undefined}>{l} ({of(k).length})</button>
+        ))}
+        {st === "FAILED" && rows.length > 0 && <button className="btn" disabled={!!p.busy} onClick={retryAll}>{p.busy === "retry" ? "Schedule hocche..." : "Shob failed abar schedule koro"}</button>}
+      </div>
+      <p className="small muted">{STATUS_TABS.find(([k]) => k === st)![2]} 20 second por por nije refresh hoy.</p>
+      {rows.map((u) => open === u.id ? (
+        <div key={u.id}>
+          <button className="btn" style={{ marginBottom: 6 }} onClick={() => setOpen("")}>Edit bondho koro</button>
+          <PostCard post={u} reload={load} {...p} />
+        </div>
+      ) : (
+        <div key={u.id} className="card row" style={{ flexWrap: "nowrap", alignItems: "flex-start", gap: 14, padding: 12 }}>
+          {u.imageFile ? <img src={`/api/media/${u.imageFile}?v=3`} alt="" loading="lazy" style={{ width: 72, height: 90, objectFit: "contain", background: "var(--bg)", borderRadius: 6, flexShrink: 0 }} />
+            : <div className="ph" style={{ width: 72, height: 90, flexShrink: 0 }}>{u.videoFile ? "Video" : "Lekha"}</div>}
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="row"><b>{u.topic || "(nam nai)"}</b><span className="tag">{u.platform}</span></div>
+            <div className="small" style={{ marginTop: 4 }}>
+              {st === "PUBLISHED" ? <span style={{ color: "var(--lime)" }}>✓ Post hoyeche: {fmt(u.publishedAt)}</span>
+                : <span className={late(u) ? "" : "muted"} style={late(u) ? { color: "var(--amber)" } : undefined}>
+                    {u.scheduledAt ? dayTime(u.scheduledAt) : "Date deya nai"}
+                    {late(u) && (st === "APPROVED" ? " — shomoy hoyeche, ektu por jabe" : st === "DRAFT" ? " — shomoy par hoye geche, approve kora hoy nai" : "")}
+                  </span>}
+            </div>
+            {st === "FAILED" && u.error && <div className="small" style={{ color: "var(--red)", marginTop: 4, overflowWrap: "anywhere" }}>Karon: {u.error}</div>}
+            <div className="small muted" style={{ marginTop: 4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{u.caption}</div>
+          </div>
+          {st === "PUBLISHED"
+            ? link(u) ? <a className="btn" href={link(u)} target="_blank" rel="noreferrer">Facebook e dekhun</a> : null
+            : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, flexShrink: 0 }}>
+                {st === "DRAFT" && <button className="btn primary" disabled={!!p.busy} onClick={() => approve(u)}>Approve</button>}
+                <button className={`btn ${st === "FAILED" ? "primary" : ""}`} disabled={!!p.busy} onClick={() => postNow(u)}>{p.busy === "now" + u.id ? "Posting..." : st === "FAILED" ? "Abar pathao" : "Ekhoni post"}</button>
+                <button className="btn" onClick={() => setOpen(u.id)}>Edit</button>
+              </div>
+            )}
+        </div>
+      ))}
+      {!rows.length && <p className="muted">Ekhane kono post nai.</p>}
     </>
   );
 }
@@ -986,7 +1157,27 @@ function ScheduleEditor(p: P & { go: (t: Tab) => void; posts: Any[]; reload: () 
   const [sel, setSel] = useState<string[]>([]);
   const [startAt, setStartAt] = useState("");
   const [gap, setGap] = useState(30);
+  const [artNo, setArtNo] = useState(""); // chobi bodlanor progress, jemon 3/20
   const { posts } = p;
+  // select kora post gulor shudhu majher chobi notun kore - ekta ekta kore
+  const changeArt = (list: Any[]) => {
+    const ok = list.filter((u) => u.imageFile && !u.videoFile && u.type !== "CAROUSEL");
+    const uniq = ok.filter((u, i) => ok.findIndex((x) => x.imageFile === u.imageFile) === i);
+    if (!uniq.length) return p.notify("Chobi wala post select korun", true);
+    if (uniq.length > 1 && !confirm(`${uniq.length} ta post er majher chobi bodlaben? Lekha ar schedule ager motoi thakbe.`)) return;
+    p.run("schart", async () => {
+      let done = 0, fails = 0, why = "";
+      try {
+        // porpor 3 ta fail korle thame (Cloudflare limit shesh)
+        for (let n = 0; n < uniq.length && fails < 3; n++) {
+          setArtNo(`${n + 1}/${uniq.length}`);
+          try { await api(`posts/${uniq[n].id}/art`, { body: {} }); done++; fails = 0; await p.reload(); }
+          catch (e: Any) { fails++; why = e.message; }
+        }
+      } finally { setArtNo(""); await p.reload(); }
+      p.notify(done === uniq.length ? `${done} ta post er chobi bodlalo` : `${done}/${uniq.length} ta chobi bodlalo. ${why}`, done !== uniq.length);
+    });
+  };
   const resize = (list: Any[], aspect: string) => {
     const ok = list.filter((u) => u.imageFile && !u.videoFile && u.type !== "CAROUSEL");
     // ek-i chobir FB + IG post ekbar bodlalei duitai bodlay
@@ -1060,6 +1251,7 @@ function ScheduleEditor(p: P & { go: (t: Tab) => void; posts: Any[]; reload: () 
                 <button className="btn" onClick={spread}>Shomoy boshao</button>
                 <button className="btn" disabled={!!p.busy} onClick={() => setStatus(picked, "APPROVED")}>Approve</button>
                 <button className="btn" disabled={!!p.busy} onClick={() => setStatus(picked, "DRAFT")}>Draft koro</button>
+                <button className="btn primary" disabled={!!p.busy} onClick={() => changeArt(picked)}>{artNo ? `Chobi bodlacche ${artNo}...` : "Majher chobi bodlao"}</button>
                 <select aria-label="Post er size" style={{ width: 200 }} value="" disabled={!!p.busy} onChange={(e) => resize(picked, e.target.value)}>
                   <option value="">{p.busy === "schsize" ? "Size bodlacche..." : "Size bodlao..."}</option>
                   {SIZE_OPTS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
@@ -1883,7 +2075,14 @@ function Accounts(p: P) {
   const [list, setList] = useState<Any[]>([]);
   const [meta, setMeta] = useState({ userToken: "", adAccountId: "" });
   const [f, setF] = useState({ platform: "LINKEDIN", name: "", externalId: "", accessToken: "", adAccountId: "" });
-  const load = useCallback(() => api("accounts").then(setList), []);
+  const [checks, setChecks] = useState<Record<string, { ok: boolean; message: string }>>({});
+  const [edit, setEdit] = useState<{ id: string; name: string; accessToken: string } | null>(null);
+  const load = useCallback(async () => {
+    const l: Any[] = await api("accounts");
+    setList(l);
+    // protita token diye post kora jabe kina
+    await Promise.all(l.map((a) => api(`accounts/${a.id}/check`).then((r) => setChecks((x) => ({ ...x, [a.id]: r }))).catch(() => {})));
+  }, []);
   useEffect(() => { load().catch(() => {}); }, [load]);
   return (
     <>
@@ -1934,8 +2133,11 @@ function Accounts(p: P) {
         <table>
           <thead><tr><th>Platform</th><th>Nam</th><th>ID</th><th>Ad account</th><th></th></tr></thead>
           <tbody>{list.map((a) => (
-            <tr key={a.id}>
-              <td><span className="tag">{a.platform}</span></td><td>{a.name}</td><td className="small muted">{a.externalId}</td>
+            <Fragment key={a.id}><tr>
+              <td><span className="tag">{a.platform}</span></td>
+              <td>{a.name}
+                {checks[a.id]?.message && <div className="small" style={{ color: checks[a.id].ok ? "var(--lime)" : "var(--red)", maxWidth: 260 }}>{checks[a.id].ok ? "✓" : "⚠"} {checks[a.id].message}</div>}
+              </td><td className="small muted">{a.externalId}</td>
               <td>
                 {a.platform === "FACEBOOK" ? (
                   <input defaultValue={a.adAccountId} placeholder="act_ chara number" style={{ width: 170 }}
@@ -1943,6 +2145,9 @@ function Accounts(p: P) {
                 ) : "-"}
               </td>
               <td className="row">
+                {a.externalId !== "TEST" && (
+                  <button className={`btn ${checks[a.id] && !checks[a.id].ok ? "primary" : ""}`} onClick={() => setEdit(edit?.id === a.id ? null : { id: a.id, name: a.name, accessToken: "" })}>{edit?.id === a.id ? "Bondho koro" : "Update"}</button>
+                )}
                 {a.platform !== "LINKEDIN" && a.externalId !== "TEST" && (
                   <button className="btn" disabled={!!p.busy} onClick={() => p.run("wh" + a.id, async () => { await api(`accounts/${a.id}/webhook`, { body: {} }); await load(); }, "Webhook ON - lead ar message real-time ashbe")}>
                     {a.webhookOn ? "Webhook ✓" : "Webhook ON"}
@@ -1951,6 +2156,20 @@ function Accounts(p: P) {
                 <button className="btn danger" onClick={() => confirm("Remove?") && p.run("rm", async () => { await api(`accounts/${a.id}`, { method: "DELETE" }); await load(); })}>Remove</button>
               </td>
             </tr>
+            {edit?.id === a.id && (
+              <tr><td colSpan={5}>
+                <div className="row" style={{ alignItems: "flex-end" }}>
+                  <div style={{ width: 200 }}><label htmlFor="acc-name">Nam</label><input id="acc-name" value={edit!.name} onChange={(e) => setEdit({ ...edit!, name: e.target.value })} /></div>
+                  <div style={{ flex: 1, minWidth: 260 }}><label htmlFor="acc-token">Notun access token (khali rakhle ager tai thakbe)</label>
+                    <input id="acc-token" type="password" autoComplete="off" value={edit!.accessToken} onChange={(e) => setEdit({ ...edit!, accessToken: e.target.value })} placeholder="User ba Page token - duitai cholbe" /></div>
+                  <button className="btn primary" disabled={!!p.busy} onClick={() => p.run("accup", async () => {
+                    await api(`accounts/${a.id}`, { method: "PATCH", body: { name: edit!.name, accessToken: edit!.accessToken } });
+                    setEdit(null); await load();
+                  }, "Update hoyeche")}>{p.busy === "accup" ? "Check korche..." : "Save"}</button>
+                </div>
+                {a.platform !== "LINKEDIN" && <p className="small muted" style={{ margin: "6px 0 0" }}>User token dile app nije Page token ber kore boshabe. Apnar post, schedule ar inbox thik thakbe.</p>}
+              </td></tr>
+            )}</Fragment>
           ))}</tbody>
         </table>
         {!list.length && <p className="muted">Kono account connect kora nai.</p>}

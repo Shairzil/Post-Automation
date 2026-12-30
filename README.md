@@ -451,3 +451,30 @@ Content & Posting → **AI Video Maker**. `npm run dev` nijei database update ko
 - LinkedIn Ads ar LinkedIn comment/DM (LinkedIn Marketing API approval lage)
 - Carousel **post** (organic) — carousel ad ache
 - Lead form e conditional prosno (uttor onujayi porer prosno bodlano) — eta Ads Manager e korte hobe
+
+## Control & Growth (notun)
+
+Sidebar er **Control & Growth** e:
+
+| Tab | Kaj |
+|---|---|
+| Command | Likhe proshno ba kaj ("ei mashe koto lead", "inbox dekhao", "draft: admission offer") |
+| Mash er Approval & Budget | Puro mash er post ek bare approve, mash er ad limit |
+| Alerts & Audit | Alert, ke ki approve korlo, stop list, "gese kina" jachai |
+| Appointment Booking | Slot toiri, public link `/book/<key>`, reminder |
+| AI Visibility (AEO/GEO) | AI er uttore brand er nam/website ashe kina |
+| CRM Import | Purono CRM er CSV (kauke message jay na), CRM theke event webhook |
+| Agency & Group | Onno account ke access, group report, client chukti, white label nam |
+
+Default niyom:
+
+- **Member** publish/approve korte pare na (owner "Niyom" theke chalu korte paren). Ad ON/scale, account connect, broadcast shudhu owner.
+- WhatsApp/SMS/Messenger e "STOP" / "message diben na" bolle stop list e jay. WhatsApp er ta dhorte Meta App e WhatsApp `messages` webhook (`/api/webhooks/meta`) lagbe.
+- Post pathate giye uttor harale status **Jachai korun** hoy; app nije abar pathay na.
+- Ad limit (0 = off) shudhu app theke ON/scale kora Meta ad atkay. Ads Manager theke chalu kora ad atkate pare na. Limit chalu thakle Google/TikTok ad app theke ON hoy na.
+- Subscription billing, license server, self-host installer nai. "Client chukti" shudhu hisab rakhe.
+
+### Test
+
+- `npm test` — niyom gulor test (database lage na)
+- `npm run simulate` — nakol Meta diye ek mash er simulation; **alada** test database lagbe (`tests/simulate.ts` er upore dhap lekha)

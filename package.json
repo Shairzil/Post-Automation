@@ -8,7 +8,9 @@
     "build": "prisma generate && next build",
     "start": "next start",
     "db:push": "prisma db push",
-    "postinstall": "prisma generate"
+    "postinstall": "prisma generate",
+    "test": "tsx --test tests/rules.test.ts",
+    "simulate": "tsx tests/simulate.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.16.0",
@@ -25,6 +27,7 @@
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "prisma": "^6.16.0",
+    "tsx": "^4.23.0",
     "typescript": "^5.7.0"
   }
 }

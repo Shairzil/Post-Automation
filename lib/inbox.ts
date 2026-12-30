@@ -5,6 +5,8 @@ import { chatJSON } from "./ai";
 import { fetchConversations, messengerName, sendMessage } from "./social";
 import { log, scoreLead } from "./agents";
 import { ingestLead, pushToCrm } from "./leads";
+import { createAlert, suppress } from "./control";
+import { isStopMessage } from "./rules";
 
 type InboxAI = {
   reply: string;
@@ -88,6 +90,14 @@ export async function runInboxAgent(conversationId: string) {
   if (!last || last.fromPage) return null; // shesh message amader - reply lagbe na
 
   const c = conv.company;
+  // "stop / message diben na" -> AI chup, lead er number stop list e
+  if (isStopMessage(last.text)) {
+    const lead = conv.leadId ? await prisma.lead.findUnique({ where: { id: conv.leadId } }) : null;
+    if (lead?.phone) await suppress(c.id, lead.phone, conv.platform);
+    await prisma.conversation.update({ where: { id: conv.id }, data: { aiPaused: true, draft: "", needsHuman: true, summary: "Message bondho korte boleche" } });
+    await createAlert(c.id, `stop:${conv.id}`, `${conv.participantName} message bondho korte boleche`, "AI reply bondho kora holo.");
+    return null;
+  }
   const ai = await chatJSON<InboxAI>(
     `Tumi ${c.name} er inbox assistant (Messenger/Instagram). Brand voice: ${c.brandVoice}.
 Niyom:
@@ -132,6 +142,7 @@ JSON: {"reply":"...","needsHuman":false,"isLead":true/false,"name":"","phone":""
   if (c.autopilot && !conv.aiPaused && !ai.needsHuman && reply) {
     await sendDm(conv.id, reply).catch(() => {});
   } else if (ai.needsHuman) {
+    await createAlert(c.id, `human:${conv.id}:${last.id}`, `${conv.participantName}: manush er uttor dorkar`, last.text.slice(0, 300));
     await log(c.id, "Inbox", `${conv.participantName} er sathe manush kotha bola dorkar`);
   }
   return reply;

@@ -4,6 +4,7 @@
 //  - SMS: jekono BD SMS gateway er URL, {to} ar {msg} placeholder diye. Jemon:
 //    https://bulksmsbd.net/api/smsapi?api_key=XXX&type=text&number={to}&senderid=YYY&message={msg}
 import type { Company } from "@prisma/client";
+import { isSuppressed } from "./control";
 
 const GV = process.env.META_GRAPH_VERSION || "v23.0";
 
@@ -86,6 +87,8 @@ export async function sendWhatsApp(c: Company, to: string, msg: string, name = "
 
 /** WhatsApp thakle WhatsApp, na thakle SMS. Kon channel e gelo seta return kore. */
 export async function sendToContact(c: Company, phone: string, msg: string, name = "", prefer: "auto" | "WHATSAPP" | "SMS" = "auto") {
+  // stop list e thakle kono channel e e jabe na
+  if (await isSuppressed(c.id, phone)) throw new Error("Ei number stop list e ache (opt-out) - message pathano hoy nai");
   const ch = channels(c);
   const errors: string[] = [];
   const order = prefer === "SMS" ? ["SMS", "WHATSAPP"] : ["WHATSAPP", "SMS"];
