@@ -90,6 +90,14 @@ model Company {
   // ---- WaveSpeed / Stork (Photo video) ----
   waveKey         String  @default("")
   storkKey        String  @default("")
+  // ---- Control (Orbit) ----
+  adSpendCap      Float   @default(0)     // mash er shorbochcho ad khoroch (0 = off)
+  requireRelease  Boolean @default(false) // ON: mash er approval chara schedule post jabe na
+  memberCanPublish Boolean @default(false) // ON: MEMBER o publish/approve korte parbe
+  alertEmail      Boolean @default(true)  // alert owner er email e (SMTP thakle)
+  bookingOn       Boolean @default(false) // public booking page
+  bookingReminder Boolean @default(false) // 3 ghonta age reminder
+  whiteLabelName  String  @default("")    // dashboard e nijer brand nam
   createdAt  DateTime @default(now())
 
   users      User[]
@@ -133,6 +141,7 @@ model Session {
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   expiresAt DateTime
+  activeCompanyId String? // agency/group: onno company te kaj korle
 }
 
 model SocialAccount {
@@ -190,11 +199,14 @@ model Post {
   videoFile   String    @default("")
   mediaFiles  String    @default("[]") // carousel er baki chobi (JSON list)
   scheduledAt DateTime?
-  status      String    @default("DRAFT") // DRAFT | APPROVED | PUBLISHED | FAILED
+  status      String    @default("DRAFT") // DRAFT | APPROVED | PUBLISHING | PUBLISHED | FAILED | UNKNOWN
   externalId  String    @default("")
   error       String    @default("")
   metrics     String    @default("{}")
   publishedAt DateTime?
+  releaseId   String?   // kon mash er approval e
+  releaseHash String    @default("") // approve korar somoy post er chehara
+  claimedAt   DateTime? // pathano shuru (double post thekate)
   createdAt   DateTime  @default(now())
   comments    Comment[]
   ads         Ad[]
@@ -573,5 +585,149 @@ model AiVideo {
   outFile    String   @default("")
   error      String   @default("")
   postId     String   @default("")
+  createdAt  DateTime @default(now())
+}
+
+// ---------------- Control layer (Orbit) ----------------
+// Je contact "message dio na" bolse
+model Suppression {
+  id        String   @id @default(cuid())
+  companyId String
+  contact   String   // 8801XXXXXXXXX ba email
+  source    String   @default("MANUAL")
+  createdAt DateTime @default(now())
+  @@unique([companyId, contact])
+}
+
+model AuditEvent {
+  id        String   @id @default(cuid())
+  companyId String
+  userId    String   @default("")
+  userName  String   @default("")
+  action    String   // "PATCH posts/:id"
+  target    String   @default("")
+  ok        Boolean  @default(true)
+  detail    String   @default("")
+  createdAt DateTime @default(now())
+  @@index([companyId, createdAt])
+}
+
+model Alert {
+  id        String   @id @default(cuid())
+  companyId String
+  key       String   // ek-i somossa duibar alert hobe na
+  title     String
+  body      String   @default("")
+  status    String   @default("OPEN") // OPEN | DONE
+  createdAt DateTime @default(now())
+  @@unique([companyId, key])
+}
+
+model Release {
+  id          String    @id @default(cuid())
+  companyId   String
+  month       String    // YYYY-MM
+  status      String    @default("REVIEW") // REVIEW | APPROVED | REVOKED | SUPERSEDED
+  digest      String
+  postIds     String    @default("[]")
+  adBudgetCap Float     @default(0)
+  expiresAt   DateTime
+  approvedBy  String    @default("")
+  approvedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  @@index([companyId, month])
+}
+
+// Chalu ad er jonno rakha budget
+model BudgetHold {
+  id          String    @id @default(cuid())
+  companyId   String
+  adKey       String    // Meta ad set id
+  dailyBudget Float
+  endsOn      String    @default("")
+  by          String    @default("")
+  releasedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  @@index([companyId, adKey])
+}
+
+model Slot {
+  id        String    @id @default(cuid())
+  companyId String
+  startAt   DateTime
+  minutes   Int       @default(30)
+  capacity  Int       @default(1)
+  bookings  Booking[]
+  @@unique([companyId, startAt])
+}
+
+model Booking {
+  id         String    @id @default(cuid())
+  companyId  String
+  slotId     String
+  slot       Slot      @relation(fields: [slotId], references: [id], onDelete: Cascade)
+  leadId     String    @default("")
+  name       String
+  phone      String
+  status     String    @default("BOOKED") // BOOKED | ATTENDED | NO_SHOW | CANCELLED
+  remindedAt DateTime?
+  createdAt  DateTime  @default(now())
+  @@unique([slotId, phone])
+}
+
+model AeoQuestion {
+  id        String   @id @default(cuid())
+  companyId String
+  question  String
+  draft     String   @default("") // website e boshanor jonno uttor er draft
+  createdAt DateTime @default(now())
+}
+
+model AeoSample {
+  id         String   @id @default(cuid())
+  companyId  String
+  questionId String
+  engine     String   // "api:groq" | "manual:ChatGPT"
+  answer     String   @default("")
+  mentioned  Boolean  @default(false)
+  cited      Boolean  @default(false)
+  error      String   @default("")
+  createdAt  DateTime @default(now())
+  @@index([companyId, createdAt])
+}
+
+// CRM theke asha event (ek event duibar gona hobe na)
+model CrmEvent {
+  id        String   @id @default(cuid())
+  companyId String
+  eventId   String
+  createdAt DateTime @default(now())
+  @@unique([companyId, eventId])
+}
+
+// Agency / group: onno company te access
+model Access {
+  id        String    @id @default(cuid())
+  companyId String    // kon company te
+  userId    String    // ke
+  level     String    // VIEWER | EDITOR | MANAGER
+  expiresAt DateTime?
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+  @@unique([companyId, userId])
+}
+
+// Client er sathe chukti (hisab rakhar jonno)
+model Contract {
+  id         String   @id @default(cuid())
+  companyId  String   // bikreta company
+  clientName String
+  offer      String   // BUSINESS | ENTERPRISE | AGENCY | ENTREPRENEUR | MANAGED | WHITE_LABEL | CUSTOM | PERFORMANCE
+  billing    String   // MONTHLY | ANNUAL | PERPETUAL | MANAGED
+  price      Float    @default(0)
+  currency   String   @default("BDT")
+  startsAt   DateTime @default(now())
+  endsAt     DateTime?
+  notes      String   @default("")
   createdAt  DateTime @default(now())
 }

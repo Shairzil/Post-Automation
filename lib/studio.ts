@@ -1,7 +1,7 @@
 // Post Studio: Gemini diye designed post (headline, card, logo soho), edit, chobi dekhe caption
 import type { Company } from "@prisma/client";
 import { chatJSON, cloudflareImage, generateImage, hasCloudflare, imageMode, isQuotaError, mediaMime, mediaRef, readMedia, safeMediaName, saveMedia, uploadDir, visionJSON, type ImageRef } from "./ai";
-import { SIZES, composeTemplate } from "./template";
+import { SIZES, composeTemplate, DESIGN_ROTATION, NO_ART, heroBox } from "./template";
 import { ICONS, ICON_KEYS, heroImage, pickIcon } from "./hero";
 import { promises as fs } from "fs";
 import path from "path";
@@ -114,20 +114,100 @@ function parentLine(c: Company) {
 type DesignSpec = {
   headline: string; accentLine?: string; series?: string; seriesNo?: number; tagline?: string[]; cta?: string; body?: string;
   icon: string; label: string; seed: number; colors: string; accent: string; parentLine: string; logoFile?: string;
+  art?: string; // majher AI chobi (file nam) - na thakle app er aanka icon
+  layout?: number; // 0-31, kon design (template.tsx e list)
+  points?: string[]; // checklist design er jonno
 };
 const specPath = (file: string) => path.join(uploadDir(), `${safeMediaName(file)}.json`);
-const heroSize = (W: number, H: number): [number, number] => [W > H ? W * 0.52 : W, H * (W > H ? 0.62 : H > W ? 0.45 : 0.42)];
+
+// ---------------- Majher AI chobi: protita post e alada ----------------
+// shob dhong-i theme er neon lime er shathe jay; ghuriye ghuriye ashe, jate porpor duita post ek rokom na hoy
+const ART_LOOKS = [
+  "Glowing glass 3D icon of the subject, front view",
+  "Holographic wireframe of the subject made of thin glowing lines",
+  "Neon tube light sculpture of the subject",
+  "The subject built from thousands of glowing light particles",
+  "Isometric glowing glass model of the subject",
+  "Glowing circuit board traces forming the shape of the subject",
+  "Extreme close-up of the subject with bright neon rim light",
+  "Translucent x-ray view of the subject with glowing inner parts",
+  "A robot hand holding the subject, bright neon rim light",
+  "Exploded view of the subject, glowing layers separated in mid air",
+];
+
+// ---------------- Design er pala: protita notun post e porer design ----------------
+const turnFile = () => path.join(uploadDir(), ".design-turn.json");
+async function readTurns(): Promise<Record<string, number>> {
+  try { return JSON.parse(await fs.readFile(turnFile(), "utf8")); } catch { return {}; }
+}
+
+/** Topic onujayi notun chobi (Cloudflare). Kalo background na ashle ba limit shesh hole "" - tokhon aanka icon use hoy */
+async function makeArt(c: Company, idea: string, headline: string, accent: string, no: number) {
+  if (!hasCloudflare()) return "";
+  const visual = await chatJSON<{ visual: string }>(
+    "You are an art director.",
+    `Business: ${c.industry}. Post topic: ${idea}
+Headline: ${headline}
+Name ONE concrete solid object that shows this exact topic, in English, max 15 words. Avoid screens, calendars, documents, signs, rooms and human faces (they come out with garbled text).
+JSON: {"visual":"..."}`,
+    0.9
+  ).then((r) => String(r.visual || "").trim()).catch(() => "");
+  const n = parseInt(accent.slice(1), 16);
+  const tone = ((n >> 8) & 255) >= ((n >> 16) & 255) && (n & 255) < 140 ? "lime green" : accent;
+  const prompt = `${ART_LOOKS[no % ART_LOOKS.length]}. Subject: ${visual || idea}. One single large object, centered, filling most of the frame. Bright ${tone} neon light, strong contrast, pure solid black background. No text, no letters, no numbers, no logo, no watermark.`;
+  let why = "kalo background er chobi ashe nai";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const img = await cloudflareImage(prompt);
+      if (await isDarkEdged(img.buffer)) return await saveMedia(img.buffer, img.ext);
+    } catch (e: any) {
+      why = String(e.message).slice(0, 200);
+      break;
+    }
+  }
+  await log(c.id, "Post Studio", `AI chobi hoy nai, aanka design use holo: ${why}`);
+  return "";
+}
+
+/** Chobir charpash gahro kina - shada background ashle theme er shathe milbe na */
+async function isDarkEdged(buf: Buffer) {
+  const sharp = (await import("sharp")).default;
+  const S = 64;
+  const px = await sharp(buf).resize(S, S, { fit: "fill" }).greyscale().toColourspace("b-w").raw().toBuffer();
+  let sum = 0, n = 0;
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) if (x < 5 || y < 5 || x >= S - 5 || y >= S - 5) { sum += px[y * S + x]; n++; }
+  return sum / n < 85;
+}
+
+/** Ready post er shudhu majher chobi bodlay - lekha, number, layout, size sob ager motoi */
+export async function newArt(c: Company, file: string, topic: string) {
+  let spec: DesignSpec;
+  try { spec = JSON.parse(await fs.readFile(specPath(file), "utf8")); }
+  catch { throw new Error("Ei chobi app er design na, tai majher chobi alada kore bodlano jabe na"); }
+  if (NO_ART.has(spec.layout ?? 0)) throw new Error("Ei design e majher AI chobi nai, tai bodlano jabe na");
+  if (!hasCloudflare()) throw new Error("Cloudflare token .env e nai - AI chobi banano jabe na");
+  const sharp = (await import("sharp")).default;
+  const m = await sharp(await readMedia(file)).metadata();
+  const ratio = (m.width || 4) / (m.height || 5);
+  const gap = (k: string) => Math.abs(SIZES[k][0] / SIZES[k][1] - ratio);
+  const aspect = Object.keys(SIZES).reduce((a, b) => (gap(b) < gap(a) ? b : a));
+  // age AI chobi thakle onno dhong e banay
+  const no = (spec.seriesNo || Math.floor(Math.random() * 100)) + (spec.art ? 1 + Math.floor(Math.random() * 9) : 0);
+  const art = await makeArt(c, topic || spec.headline, `${spec.headline} ${spec.accentLine || ""}`, spec.accent, no);
+  if (!art) throw new Error("Notun chobi hoy nai (Cloudflare limit ba error). Ager chobi-i ache, karon Agent log e");
+  return renderSpec(c, { ...spec, art }, aspect);
+}
 
 async function renderSpec(c: Company, d: DesignSpec, aspect: string) {
-  const [W, H] = SIZES[aspect] || SIZES["4:5"];
-  const [hw, hh] = heroSize(W, H);
+  const [hw, hh, fill] = heroBox(d.layout ?? 0, aspect);
   const logoFile = d.logoFile || c.logoFile;
+  const art = d.art ? await readMedia(d.art).catch(() => null) : null;
   const png = await composeTemplate({
-    background: await heroImage(d.icon, hw, hh, d.accent, d.seed), bgMime: "image/png",
+    background: await heroImage(d.icon, hw, hh, d.accent, d.seed, art, fill), bgMime: "image/png", layout: d.layout,
     headline: d.headline, accentLine: d.accentLine, brand: c.name, website: c.website,
     logo: logoFile ? await readMedia(logoFile).catch(() => null) : null, logoMime: logoFile ? mediaMime(logoFile) : undefined,
-    colors: d.colors, aspect, editorial: true, fullHero: true, heroLabel: d.label, series: d.series, seriesNo: d.seriesNo,
-    tagline: d.tagline, cta: d.cta, parentLine: d.parentLine, body: d.body,
+    colors: d.colors, aspect, editorial: true, fullHero: true, icon: d.icon, heroLabel: d.label, series: d.series, seriesNo: d.seriesNo,
+    tagline: d.tagline, cta: d.cta, parentLine: d.parentLine, body: d.body, points: d.points,
   });
   const file = await saveMedia(png, "png");
   await fs.writeFile(specPath(file), JSON.stringify(d));
@@ -160,11 +240,18 @@ async function templateDesign(c: Company, i: DesignInput, copy: Copy, layout: nu
   if (editorialMode) {
     const icon = pickIcon(copy.icon, `${copy.headline} ${copy.accentLine || ""} ${i.idea}`);
     try {
-      return await renderSpec(c, {
+      const turns = await readTurns();
+      const turn = turns[c.id] || 0;
+      const design = DESIGN_ROTATION[turn % DESIGN_ROTATION.length];
+      const art = NO_ART.has(design) ? "" : await makeArt(c, i.idea, `${copy.headline} ${copy.accentLine || ""}`, accent, seriesNo!);
+      const file = await renderSpec(c, {
+        art, layout: design, points: copy.points,
         headline: copy.headline, accentLine: copy.accentLine, series: copy.series, seriesNo, tagline: copy.tagline?.length ? copy.tagline : copy.points.slice(0, 2),
         cta: copy.cta, body: copy.body, icon, label: copy.label?.trim() || ICONS[icon].label, seed: (Date.now() % 100000) + layout,
         colors: c.brandColors, accent, parentLine: parentLine(c), logoFile: i.logoFile,
       }, i.aspect);
+      await fs.writeFile(turnFile(), JSON.stringify({ ...turns, [c.id]: turn + 1 }));
+      return file;
     } catch (e: any) { console.error("[hero]", e.message); }
   }
   const bg = await cloudflareImage(bgPrompt);

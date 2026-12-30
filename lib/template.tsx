@@ -3,6 +3,7 @@ import { ImageResponse } from "next/og";
 import { promises as fs } from "fs";
 import path from "path";
 import { uploadDir } from "./ai";
+import { darkDesign } from "./darkDesigns";
 
 export const SIZES: Record<string, [number, number]> = {
   "1:1": [1080, 1080],
@@ -11,6 +12,40 @@ export const SIZES: Record<string, [number, number]> = {
   "9:16": [1080, 1920],
   "16:9": [1600, 900],
 };
+
+// ---------------- Editorial er 32 ta design ----------------
+// 0 Classic, 1 Chobi upore, 2 Center, 3 Boro number, 4 Pashapashi (split), 5 Checklist, 6 Lime block, 7 Boro headline
+// 8-19 (darkDesigns.tsx): 8 Boro chobi, 9 Alert card, 10 Terminal, 11 Orbit, 12 3 dhap, 13 Side rail,
+// 14 Window, 15 Bottom sheet, 16 Lime tape, 17 Bento, 18 Quote, 19 Control panel
+// 20 Giant type, 21 Outline icon, 22 Phone, 23 Radar, 24 Boro list, 25 Tircha band, 26 Spotlight,
+// 27 Ticket, 28 Chat, 29 Magazine cover, 30 Flow chart, 31 Lime background
+export const DESIGN_COUNT = 32;
+/** ei design gulay AI chobi lage na (icon ba shudhu lekha) */
+export const NO_ART = new Set([20, 21, 23, 24, 30]);
+/** Din din kon design ashbe - porpor duita post jate dekhte onek alada hoy */
+export const DESIGN_ROTATION = [0, 20, 8, 26, 6, 21, 10, 27, 4, 23, 11, 28, 1, 24, 15, 29, 7, 25, 13, 30, 2, 22, 17, 31, 5, 16, 3, 18, 9, 14, 12, 19];
+
+/** Kon design e majher chobi koto boro aakte hobe: [width, height, object koto jayga nibe] */
+export function heroBox(layout: number, aspect: string): [number, number, number] {
+  const [W, H] = SIZES[aspect] || SIZES["4:5"];
+  if (W > H) return [W * 0.52, H * 0.62, 0.46];
+  const tall = H > W, k = layout % DESIGN_COUNT;
+  if (k >= 8) { // [width, height er ongsho (lomba, choukona), object koto jayga]
+    const [bw, ht, hs, fill] = (k >= 20 ? ([
+      [1, 0.4, 0.34, 0.46], [1, 0.4, 0.34, 0.46], [0.6, 0.3, 0.24, 0.8], [1, 0.4, 0.34, 0.46],
+      [1, 0.4, 0.34, 0.46], [1, 0.42, 0.34, 0.46], [0.76, 0.43, 0.37, 0.66], [1, 0.42, 0.34, 0.46],
+      [0.74, 0.3, 0.22, 0.7], [1, 0.44, 0.34, 0.5], [1, 0.4, 0.34, 0.46], [0.87, 0.44, 0.36, 0.56],
+    ] as const)[k - 20] : ([
+      [1, 0.5, 0.42, 0.56], [1, 0.3, 0.25, 0.46], [1, 0.34, 0.28, 0.46], [1, 0.5, 0.4, 0.4],
+      [1, 0.36, 0.32, 0.46], [0.89, 0.46, 0.4, 0.52], [0.9, 0.4, 0.36, 0.46], [1, 0.52, 0.42, 0.5],
+      [1, 0.42, 0.34, 0.46], [0.52, 0.5, 0.44, 0.8], [1, 0.36, 0.28, 0.46], [1, 0.34, 0.28, 0.46],
+    ] as const)[k - 8]);
+    return [W * bw, H * (tall ? ht : hs), fill];
+  }
+  if (k === 4) return [W * 0.56, H * (tall ? 0.5 : 0.46), 0.78];
+  const ratio = (tall ? [0.45, 0.45, 0.45, 0.4, 0, 0.34, 0.4, 0.36] : [0.42, 0.42, 0.42, 0.34, 0, 0.3, 0.34, 0.3])[k];
+  return [W, H * ratio, 0.46];
+}
 
 // ---------------- Fonts (ekbar download kore uploads/.fonts e rakhe) ----------------
 const OLD_UA = "Mozilla/5.0 (Macintosh; U; Intel Mac OS X 10_6_8; de-at) AppleWebKit/533.21.1 (KHTML, like Gecko) Version/5.0.5 Safari/533.21.1";
@@ -73,7 +108,7 @@ export type TemplateInput = {
   logoMime?: string;
   colors?: string; // "#0B0D10, #B6F23C"
   aspect: string;
-  layout?: number; // 0,1,2 - ghuriye ghuriye
+  layout?: number; // editorial: 0-31 (DESIGN_ROTATION), sadharon template: 0-2
   // ---- editorial (Haeli-X brand) ----
   editorial?: boolean;
   accentLine?: string; // headline er lime line (twist)
@@ -84,8 +119,10 @@ export type TemplateInput = {
   parentLine?: string; // "An ImPower Technologies Inc. company"
   body?: string; // chobir niche ek line (serif)
   cream?: string;
+  icon?: string; // kichu design e boro icon
   heroLabel?: string; // chobir niche choto lime lekha "HUMAN APPROVAL"
   fullHero?: boolean; // chobi te nijei background/glow ache (heroImage) - gradient diye dhakte hoy na
+  contain?: boolean; // AI chobi: kete na felo, puro ta dekhao
 };
 
 const dataUrl = (b: Buffer, mime = "image/png") => `data:${mime};base64,${b.toString("base64")}`;
@@ -242,6 +279,11 @@ async function editorial(
   const line = "rgba(255,255,255,0.10)";
   const wide = W > H;
   const pad = 72 * scale;
+  // 32 ta design (upore list). Chowra (16:9) design e ekta layout-i.
+  const variant = wide ? 0 : (i.layout ?? 0) % DESIGN_COUNT;
+  const tall = H > W;
+  const center = variant === 2;
+  const fit = i.contain ? "contain" : "cover";
   const head = i.headline.toUpperCase().trim();
   const acc = (i.accentLine || "").toUpperCase().trim();
   const longest = Math.max(...`${head}\n${acc}`.split(/\n/).map((x) => x.length), 1);
@@ -258,40 +300,30 @@ async function editorial(
   const ctaMain = ctaWords.length > 1 ? ctaWords[ctaWords.length - 1] : ctaWords[0] || "";
   const ctaLabel = ctaWords.length > 1 ? ctaWords.slice(0, -1).join(" ") : (i.brand || "").toUpperCase();
 
-  const el = (
-    <div style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", background: dark, position: "relative", padding: `${48 * scale}px ${pad}px ${52 * scale}px`, ...(display ? { fontFamily: display } : {}) }}>
-      {/* chowra (16:9) design e chobi dan pashe */}
-      {wide && bg ? <img src={bg} style={{ position: "absolute", right: 0, top: H * 0.05, width: W * 0.52, height: H * 0.62, objectFit: "cover" }} /> : null}
-      {/* sukkho grid line */}
-      <div style={{ position: "absolute", top: 0, bottom: 0, left: W * 0.34, width: 1, display: "flex", background: line }} />
-      <div style={{ position: "absolute", top: 0, bottom: 0, left: W * 0.66, width: 1, display: "flex", background: line }} />
+  const label = (
+    <div style={{ display: "flex", alignItems: "center", justifyContent: center ? "center" : "flex-start", gap: 14 * scale, color: grey, fontSize: 20 * scale, letterSpacing: 3 * scale, ...(mono ? { fontFamily: mono } : {}) }}>
+      <div style={{ width: 16 * scale, height: 16 * scale, background: accent, display: "flex" }} />
+      {series}
+    </div>
+  );
+  const headline = (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: center ? "center" : "flex-start", textAlign: center ? "center" : "left", marginTop: (variant === 1 ? (H > W ? 36 : 20) : H > W ? 84 : 48) * scale, marginBottom: wide ? 20 * scale : variant === 1 ? (H > W ? 28 : 16) * scale : 0, maxWidth: wide ? "46%" : "100%" }}>
+      <div style={{ display: "flex", color: cream, fontSize: fs, lineHeight: 1.08, letterSpacing: 1 * scale }}>{head}</div>
+      {acc ? <div style={{ display: "flex", color: accent, fontSize: fs, lineHeight: 1.08, letterSpacing: 1 * scale, marginTop: 4 * scale }}>{acc}</div> : null}
+    </div>
+  );
+  /* majher 3D chobi */
+  const picture = (
+    <div style={{ display: "flex", flex: 1, position: "relative", marginLeft: -pad, marginRight: -pad }}>
+      {bg && !wide ? <img src={bg} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", objectFit: fit }} /> : null}
+      {i.fullHero || wide ? null : <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: "28%", display: "flex", backgroundImage: `linear-gradient(to bottom, ${dark}, ${dark}00)` }} />}
+      {i.fullHero || wide ? null : <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: "28%", display: "flex", backgroundImage: `linear-gradient(to top, ${dark}, ${dark}00)` }} />}
+      {i.heroLabel && H > W ? <div style={{ position: "absolute", bottom: 14 * scale, left: 0, right: 0, display: "flex", justifyContent: "center", color: accent, fontSize: 20 * scale, letterSpacing: 2 * scale, ...(mono ? { fontFamily: mono } : {}) }}>{i.heroLabel.toUpperCase()}</div> : null}
+    </div>
+  );
 
-      {/* upore label */}
-      <div style={{ display: "flex", alignItems: "center", gap: 14 * scale, color: grey, fontSize: 20 * scale, letterSpacing: 3 * scale, ...(mono ? { fontFamily: mono } : {}) }}>
-        <div style={{ width: 16 * scale, height: 16 * scale, background: accent, display: "flex" }} />
-        {series}
-      </div>
-
-      {/* headline */}
-      <div style={{ display: "flex", flexDirection: "column", marginTop: (H > W ? 84 : 48) * scale, marginBottom: wide ? 20 * scale : 0, maxWidth: wide ? "46%" : "100%" }}>
-        <div style={{ display: "flex", color: cream, fontSize: fs, lineHeight: 1.08, letterSpacing: 1 * scale }}>{head}</div>
-        {acc ? <div style={{ display: "flex", color: accent, fontSize: fs, lineHeight: 1.08, letterSpacing: 1 * scale, marginTop: 4 * scale }}>{acc}</div> : null}
-      </div>
-      {wide ? null : <div style={{ display: "flex", height: 1, background: line, marginTop: (H > W ? 60 : 30) * scale }} />}
-
-      {/* majher 3D chobi */}
-      <div style={{ display: "flex", flex: 1, position: "relative", marginLeft: -pad, marginRight: -pad }}>
-        {bg && !wide ? <img src={bg} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", objectFit: "cover" }} /> : null}
-        {i.fullHero || wide ? null : <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: "28%", display: "flex", backgroundImage: `linear-gradient(to bottom, ${dark}, ${dark}00)` }} />}
-        {i.fullHero || wide ? null : <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, height: "28%", display: "flex", backgroundImage: `linear-gradient(to top, ${dark}, ${dark}00)` }} />}
-        {i.heroLabel && H > W ? <div style={{ position: "absolute", bottom: 14 * scale, left: 0, right: 0, display: "flex", justifyContent: "center", color: accent, fontSize: 20 * scale, letterSpacing: 2 * scale, ...(mono ? { fontFamily: mono } : {}) }}>{i.heroLabel.toUpperCase()}</div> : null}
-      </div>
-      {wide ? null : <div style={{ display: "flex", height: 1, background: line, marginBottom: (H > W ? 60 : 28) * scale }} />}
-
-      {i.body ? (
-        <div style={{ display: "flex", color: cream, fontSize: 27 * scale, lineHeight: 1.45, marginBottom: (H > W ? 64 : 28) * scale, maxWidth: wide ? "46%" : "80%", ...(hasFonts ? { fontFamily: "Serif" } : {}) }}>{i.body}</div>
-      ) : null}
-      {/* nicher ongsho */}
+  const footer = (
+    <div style={{ display: "flex", flexDirection: "column" }}>
       <div style={{ display: "flex", height: 1, background: line }} />
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginTop: 26 * scale }}>
         <div style={{ display: "flex", flexDirection: "column", gap: (H > W ? 44 : 26) * scale }}>
@@ -310,6 +342,154 @@ async function editorial(
           </div>
         ) : null}
       </div>
+    </div>
+  );
+
+  // ---- notun design gular ongsho ----
+  const serif = hasFonts ? { fontFamily: "Serif" } : {};
+  const monoStyle = mono ? { fontFamily: mono } : {};
+  const rule = <div style={{ display: "flex", height: 1, background: line }} />;
+  const headText = (size: number) => (
+    <div style={{ display: "flex", flexDirection: "column" }}>
+      <div style={{ display: "flex", color: cream, fontSize: size, lineHeight: 1.08, letterSpacing: 1 * scale }}>{head}</div>
+      {acc ? <div style={{ display: "flex", color: accent, fontSize: size, lineHeight: 1.08, letterSpacing: 1 * scale, marginTop: 4 * scale }}>{acc}</div> : null}
+    </div>
+  );
+  const bodyText = (size: number) => i.body ? <div style={{ display: "flex", color: cream, fontSize: size, lineHeight: 1.45, ...serif }}>{i.body}</div> : null;
+  /* chobi: baki pura jayga */
+  const art = (showLabel: boolean) => (
+    <div style={{ display: "flex", flex: 1, position: "relative", marginLeft: -pad, marginRight: -pad }}>
+      {bg ? <img src={bg} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", objectFit: fit }} /> : null}
+      {showLabel && i.heroLabel && tall ? <div style={{ position: "absolute", bottom: 14 * scale, left: 0, right: 0, display: "flex", justifyContent: "center", color: accent, fontSize: 20 * scale, letterSpacing: 2 * scale, ...monoStyle }}>{i.heroLabel.toUpperCase()}</div> : null}
+    </div>
+  );
+
+  let content: React.ReactNode = null;
+  const extra = variant >= 8 ? darkDesign(variant, {
+    W, H, scale, tall, pad, dark, accent, cream, grey, line, bg, head, acc, fs, body: i.body || "",
+    points: (i.points || []).filter(Boolean), tag, icon: i.icon || "automation", heroLabel: i.heroLabel || "", num: String(i.seriesNo ?? 1).padStart(2, "0"),
+    series, label, footer, mono: monoStyle, serif,
+  }) : null;
+  if (extra) content = extra.content;
+  else if (variant === 3) {
+    // Boro number: upore serial number + body, majhe chobi, niche headline
+    content = (
+      <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 44 * scale, marginTop: (tall ? 44 : 20) * scale, marginBottom: (tall ? 30 : 16) * scale }}>
+          <div style={{ display: "flex", color: accent, fontSize: (tall ? 190 : 130) * scale, lineHeight: 1 }}>{String(i.seriesNo ?? 1).padStart(2, "0")}</div>
+          <div style={{ display: "flex", flex: 1, borderLeft: `${3 * scale}px solid ${accent}`, paddingLeft: 30 * scale }}>{bodyText(27 * scale)}</div>
+        </div>
+        {rule}
+        {art(true)}
+        {rule}
+        <div style={{ display: "flex", flexDirection: "column", marginTop: (tall ? 40 : 20) * scale, marginBottom: (tall ? 44 : 22) * scale }}>{headText(fs)}</div>
+      </div>
+    );
+  } else if (variant === 4) {
+    // Pashapashi: headline upore, bame lekha, dane chobi
+    content = (
+      <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
+        <div style={{ display: "flex", flexDirection: "column", marginTop: (tall ? 76 : 40) * scale, marginBottom: (tall ? 52 : 26) * scale }}>{headText(fs * 1.1)}</div>
+        {rule}
+        <div style={{ display: "flex", flex: 1 }}>
+          <div style={{ display: "flex", flexDirection: "column", justifyContent: "center", width: W * 0.36, gap: 30 * scale }}>
+            <div style={{ display: "flex", width: 90 * scale, height: 6 * scale, background: accent }} />
+            {bodyText(31 * scale)}
+            {i.heroLabel ? <div style={{ display: "flex", color: accent, fontSize: 19 * scale, letterSpacing: 2 * scale, ...monoStyle }}>{i.heroLabel.toUpperCase()}</div> : null}
+          </div>
+          <div style={{ display: "flex", flex: 1, position: "relative", marginRight: -pad, marginLeft: 16 * scale }}>
+            {bg ? <img src={bg} style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", objectFit: fit }} /> : null}
+            {/* bam pasher alor rekha hothat kata na lage */}
+            <div style={{ position: "absolute", top: 0, bottom: 0, left: 0, width: "22%", display: "flex", backgroundImage: `linear-gradient(to right, ${dark}, ${dark}00)` }} />
+          </div>
+        </div>
+        <div style={{ display: "flex", flexDirection: "column" }}>{footer}</div>
+      </div>
+    );
+  } else if (variant === 5) {
+    // Checklist: headline, chobi, 01-02-03 point
+    const list = (i.points && i.points.length ? i.points : tag).filter(Boolean).slice(0, tall ? 3 : 2);
+    content = (
+      <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
+        <div style={{ display: "flex", flexDirection: "column", marginTop: (tall ? 56 : 28) * scale, marginBottom: (tall ? 36 : 16) * scale }}>{headText(fs)}</div>
+        {rule}
+        {art(false)}
+        <div style={{ display: "flex", flexDirection: "column", marginBottom: (tall ? 36 : 18) * scale }}>
+          {list.map((p, k) => (
+            <div key={k} style={{ display: "flex", alignItems: "center", gap: 32 * scale, borderTop: `1px solid ${line}`, padding: `${(tall ? 22 : 12) * scale}px 0` }}>
+              <div style={{ display: "flex", color: accent, fontSize: 24 * scale, fontWeight: 700, ...monoStyle }}>{String(k + 1).padStart(2, "0")}</div>
+              <div style={{ display: "flex", flex: 1, color: cream, fontSize: 28 * scale, lineHeight: 1.3, ...serif }}>{p}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  } else if (variant === 6) {
+    // Lime block: upore lime rong er bhitor kalo headline
+    content = (
+      <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
+        <div style={{ display: "flex", flexDirection: "column", background: accent, margin: `${-48 * scale}px ${-pad}px 0`, padding: `${48 * scale}px ${pad}px ${(tall ? 58 : 32) * scale}px` }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 14 * scale, color: dark, fontSize: 20 * scale, fontWeight: 700, letterSpacing: 3 * scale, ...monoStyle }}>
+            <div style={{ display: "flex", width: 16 * scale, height: 16 * scale, background: dark }} />
+            {series}
+          </div>
+          <div style={{ display: "flex", color: dark, fontSize: fs * 1.12, lineHeight: 1.08, marginTop: (tall ? 58 : 28) * scale }}>{head}</div>
+          {acc ? <div style={{ display: "flex", alignSelf: "flex-start", background: dark, color: accent, fontSize: fs * 0.82, lineHeight: 1.15, padding: `${12 * scale}px ${20 * scale}px`, marginTop: 20 * scale }}>{acc}</div> : null}
+        </div>
+        {art(true)}
+        {rule}
+        <div style={{ display: "flex", maxWidth: "82%", marginTop: (tall ? 32 : 18) * scale, marginBottom: (tall ? 40 : 20) * scale }}>{bodyText(27 * scale)}</div>
+      </div>
+    );
+  } else if (variant === 7) {
+    // Boro headline: lekha-i mukhyo, chobi niche
+    const big = fs * (total > 44 ? 1.28 : 1.5);
+    content = (
+      <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
+        <div style={{ display: "flex", flexDirection: "column", marginTop: (tall ? 64 : 30) * scale }}>{headText(big)}</div>
+        <div style={{ display: "flex", width: 160 * scale, height: 10 * scale, background: accent, marginTop: (tall ? 36 : 20) * scale }} />
+        <div style={{ display: "flex", maxWidth: "80%", marginTop: (tall ? 30 : 16) * scale }}>{bodyText(29 * scale)}</div>
+        {art(true)}
+      </div>
+    );
+  }
+
+  const el = (
+    <div style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", background: dark, position: "relative", padding: `${48 * scale}px ${pad}px ${52 * scale}px`, ...(display ? { fontFamily: display } : {}) }}>
+      {/* chowra (16:9) design e chobi dan pashe */}
+      {wide && bg ? <img src={bg} style={{ position: "absolute", right: 0, top: H * 0.05, width: W * 0.52, height: H * 0.62, objectFit: fit }} /> : null}
+      {/* sukkho grid line */}
+      <div style={{ position: "absolute", top: 0, bottom: 0, left: W * 0.34, width: 1, display: "flex", background: line }} />
+      <div style={{ position: "absolute", top: 0, bottom: 0, left: W * 0.66, width: 1, display: "flex", background: line }} />
+
+      {/* center design: char konay lime bracket */}
+      {variant === 2 ? ([["top", "left"], ["top", "right"], ["bottom", "left"], ["bottom", "right"]] as const).map(([v, h]) => (
+        <div key={v + h} style={{ position: "absolute", display: "flex", [v]: 24 * scale, [h]: 24 * scale, width: 70 * scale, height: 70 * scale, [v === "top" ? "borderTop" : "borderBottom"]: `${4 * scale}px solid ${accent}`, [h === "left" ? "borderLeft" : "borderRight"]: `${4 * scale}px solid ${accent}` }} />
+      )) : null}
+
+      {variant >= 3 ? (
+        <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
+          {variant === 6 || extra?.ownLabel ? null : label}
+          {content}
+          {variant === 4 || extra?.ownFooter ? null : footer}
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
+      {/* upore label */}
+      {label}
+
+      {variant === 1 ? picture : headline}
+      {wide ? null : <div style={{ display: "flex", height: 1, background: line, marginTop: (variant === 1 ? 0 : H > W ? 60 : 30) * scale }} />}
+      {variant === 1 ? headline : picture}
+      {wide || variant === 1 ? null : <div style={{ display: "flex", height: 1, background: line, marginBottom: (H > W ? 60 : 28) * scale }} />}
+
+      {i.body ? (
+        <div style={{ display: "flex", justifyContent: center ? "center" : "flex-start", textAlign: center ? "center" : "left", alignSelf: center ? "center" : "flex-start", color: cream, fontSize: 27 * scale, lineHeight: 1.45, marginBottom: (variant === 1 ? (H > W ? 36 : 20) : H > W ? 64 : 28) * scale, maxWidth: wide ? "46%" : "80%", ...(hasFonts ? { fontFamily: "Serif" } : {}) }}>{i.body}</div>
+      ) : null}
+      {/* nicher ongsho */}
+      {footer}
+        </div>
+      )}
     </div>
   );
   const fonts = await loadFonts();

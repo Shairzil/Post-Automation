@@ -4,12 +4,15 @@ import {
   HttpError, clearCookie, createSession, getUser, hashPassword, logout, requireUser, sessionCookie, verifyPassword,
 } from "@/lib/auth";
 import path from "path";
+import { audit, suppress } from "@/lib/control";
+import { myCompanies, registerOrbit } from "@/lib/orbitRoutes";
+import { canPublish, isStopMessage, permissionProblem } from "@/lib/rules";
 import { aiProviders, mediaMime, readMedia, saveMedia, uploadDir } from "@/lib/ai";
-import { STYLES, captionFromImage, designPost, editDesign, resizeDesign } from "@/lib/studio";
+import { STYLES, captionFromImage, designPost, editDesign, newArt, resizeDesign } from "@/lib/studio";
 import { DEFAULT_SETTINGS, MAX_PER_DAY, analyzePage, generateBatch, jobStatus, readSettings } from "@/lib/autopilot";
 import { createHmac, timingSafeEqual } from "crypto";
 import { checkAccount, subscribePage } from "@/lib/social";
-import { exchangeCode, importPages, loginUrl, metaLoginEnabled, parseSignedRequest, readState } from "@/lib/meta-auth";
+import { checkPostToken, exchangeCode, importPages, loginUrl, metaLoginEnabled, parseSignedRequest, readState, resolvePageToken } from "@/lib/meta-auth";
 import { handleWebhookMessaging, runInboxAgent, sendDm, syncInbox } from "@/lib/inbox";
 import { fetchAndIngestLead, ingestLead, pushToCrm, syncLeadForms } from "@/lib/leads";
 import {
@@ -54,8 +57,32 @@ const add = (method: string, pattern: string, handler: Handler) => routes.push({
 const auth = (method: string, pattern: string, h: AuthHandler) =>
   add(method, pattern, async (c) => {
     const user = await requireUser(c.req);
-    return h({ ...c, user, cid: user.companyId });
+    const cid = user.companyId;
+    // onno company te thakle logout/switch chara baki kaj oi level onujayi
+    let why = permissionProblem(user, user.company, method, pattern, c.body);
+    if (!why && method !== "GET" && pattern.startsWith("posts/:id") && !canPublish(user, user.company)) {
+      // approve kora post member bodlate parbe na
+      const p = await prisma.post.findFirst({ where: { id: c.params.id, companyId: cid } });
+      const shared = p?.imageFile ? await prisma.post.count({ where: { companyId: cid, imageFile: p.imageFile, status: "APPROVED" } }) : 0;
+      if (p?.status === "APPROVED" || shared) why = "Approve kora post shudhu owner bodlate pare";
+    }
+    // shudhu pora POST gulo audit e jabe na
+    const record = method !== "GET" && !["command", "crm-import/preview"].includes(pattern);
+    const entry = { companyId: cid, userId: user.id, userName: user.name, action: `${method} ${pattern}`, target: Object.values(c.params).join("/"), body: c.body };
+    if (why) {
+      if (record) await audit({ ...entry, ok: false, error: why });
+      throw new HttpError(403, why);
+    }
+    try {
+      const out = await h({ ...c, user, cid });
+      if (record) await audit({ ...entry, ok: true });
+      return out;
+    } catch (e: any) {
+      if (record) await audit({ ...entry, ok: false, error: String(e?.message || e) });
+      throw e;
+    }
   });
+registerOrbit(add as any, auth as any);
 
 function need(v: unknown, msg: string) {
   if (v === undefined || v === null || String(v).trim() === "") throw new HttpError(400, msg);
@@ -116,7 +143,11 @@ function safeCompany<T extends Record<string, any>>(c: T) {
 
 auth("GET", "auth/me", async ({ user }) => ({
   user: { id: user.id, name: user.name, email: user.email, role: user.role },
-  company: safeCompany(user.company),
+  companies: await myCompanies(user),
+  openAlerts: await prisma.alert.count({ where: { companyId: user.companyId, status: "OPEN" } }),
+  company: user.role === "VIEWER"
+    ? { ...safeCompany(user.company), publicKey: "", smsApiUrl: "", callWebhookUrl: "", crmWebhookUrl: "" }
+    : safeCompany(user.company),
   metaLogin: metaLoginEnabled(),
   ai: { ...aiProviders(), wavespeed: !!waveKeyOf(user.company), stork: !!storkKeyOf(user.company) },
 }));
@@ -251,9 +282,23 @@ auth("POST", "accounts", async ({ cid, body }) => {
   };
   let name = String(body.name || "");
   try {
-    name = (await checkAccount(data)) || name;
+    if (platform === "LINKEDIN") name = (await checkAccount(data)) || name;
+    else {
+      // User token dileo Page token e bodle ney, na parle add kore na
+      const r = await resolvePageToken(platform, data.externalId, data.accessToken);
+      Object.assign(data, { accessToken: r.token, pageId: r.pageId });
+      name = r.name || name;
+    }
   } catch (e: any) {
     throw new HttpError(400, "Token/ID kaj korche na: " + e.message);
+  }
+  // age theke thakle duita na baniye oitai update
+  const old = await prisma.socialAccount.findFirst({ where: { companyId: cid, platform, externalId: data.externalId } });
+  if (old) {
+    const { adAccountId, ...rest } = data;
+    const up = await prisma.socialAccount.update({ where: { id: old.id }, data: { ...rest, name: name || old.name, ...(adAccountId ? { adAccountId } : {}) } });
+    await log(cid, "System", `${platform} token update: ${up.name}`);
+    return hideToken(up);
   }
   const acc = await prisma.socialAccount.create({ data: { ...data, name: name || platform, companyId: cid } });
   await log(cid, "System", `${platform} account connect: ${acc.name}`);
@@ -295,6 +340,7 @@ const back = (q: string) => Response.redirect(`${(process.env.APP_URL || "http:/
 add("GET", "meta/connect", async ({ req }) => {
   const user = await getUser(req);
   if (!user) return Response.redirect(`${(process.env.APP_URL || "http://localhost:3000").replace(/\/$/, "")}/`, 302);
+  if (user.role !== "OWNER") return back(`fb_error=${encodeURIComponent("Account connect shudhu owner korte pare")}`);
   try {
     return Response.redirect(loginUrl(user.companyId), 302);
   } catch (e: any) {
@@ -307,7 +353,7 @@ add("GET", "meta/callback", async ({ req, url }) => {
   if (err) return back(`fb_error=${encodeURIComponent(err)}`);
   const cid = readState(url.searchParams.get("state") || "");
   const user = await getUser(req);
-  if (!cid || !user || user.companyId !== cid) return back(`fb_error=${encodeURIComponent("Login er meyad shesh - abar Connect chapun")}`);
+  if (!cid || !user || user.companyId !== cid || user.role !== "OWNER") return back(`fb_error=${encodeURIComponent("Login er meyad shesh - abar Connect chapun")}`);
   try {
     const token = await exchangeCode(url.searchParams.get("code") || "");
     const r = await importPages(cid, token);
@@ -330,10 +376,31 @@ add("POST", "meta/data-deletion", async ({ req }) => {
 });
 
 auth("PATCH", "accounts/:id", async ({ cid, params, body }) => {
+  const acc = await prisma.socialAccount.findFirst({ where: { id: params.id, companyId: cid } });
+  if (!acc) throw new HttpError(404, "Account nai");
   const data: Record<string, string> = {};
-  for (const f of ["name", "accessToken", "adAccountId", "pageId"]) if (typeof body[f] === "string" && body[f]) data[f] = body[f];
-  await prisma.socialAccount.updateMany({ where: { id: params.id, companyId: cid }, data });
+  for (const f of ["name", "accessToken", "pageId"]) if (typeof body[f] === "string" && body[f].trim()) data[f] = body[f].trim();
+  if (typeof body.adAccountId === "string") data.adAccountId = body.adAccountId.replace(/^act_/, "").trim();
+  if (data.accessToken && acc.platform !== "LINKEDIN" && acc.externalId !== "TEST") {
+    try {
+      const r = await resolvePageToken(acc.platform, acc.externalId, data.accessToken);
+      Object.assign(data, { accessToken: r.token, pageId: r.pageId });
+    } catch (e: any) {
+      throw new HttpError(400, "Token update hoy nai: " + e.message);
+    }
+  }
+  await prisma.socialAccount.update({ where: { id: acc.id }, data });
+  if (data.accessToken) await log(cid, "System", `${acc.platform} token update: ${data.name || acc.name}`);
   return { ok: true };
+});
+
+// Ei token diye ekhon post kora jabe kina
+auth("GET", "accounts/:id/check", async ({ cid, params }) => {
+  const acc = await prisma.socialAccount.findFirst({ where: { id: params.id, companyId: cid } });
+  if (!acc) throw new HttpError(404, "Account nai");
+  if (acc.externalId === "TEST") return { ok: true, message: "Test page - Facebook e jay na" };
+  if (acc.platform === "LINKEDIN") return { ok: true, message: "" };
+  return checkPostToken(acc);
 });
 
 auth("DELETE", "accounts/:id", async ({ cid, params }) => {
@@ -373,9 +440,11 @@ auth("POST", "campaigns/:id/replan", async ({ cid, params }) => {
   return runStrategist(params.id);
 });
 
-auth("POST", "campaigns/:id/generate", async ({ cid, params, body }) => {
+auth("POST", "campaigns/:id/generate", async ({ cid, params, body, user }) => {
   await prisma.campaign.findFirstOrThrow({ where: { id: params.id, companyId: cid } });
+  const since = new Date();
   const made = await generateCampaignPosts(params.id, !!body.withImages);
+  await draftUnlessAllowed(user, since);
   return { made };
 });
 
@@ -400,15 +469,24 @@ auth("GET", "posts", async ({ cid, url }) => {
   return [...open, ...done];
 });
 
-auth("POST", "posts", async ({ cid, body }) => {
+auth("POST", "posts", async ({ cid, body, user }) => {
   const platform = need(body.platform, "Platform din");
-  return quickPost(cid, {
+  const since = new Date();
+  const made = await quickPost(cid, {
     platform,
     type: ["TEXT", "IMAGE", "REEL"].includes(body.type) ? body.type : "IMAGE",
     stage: STAGES.includes(body.stage) ? body.stage : "AWARENESS",
     topic: need(body.topic, "Topic likhun"),
   });
+  await draftUnlessAllowed(user, since);
+  return prisma.post.findUniqueOrThrow({ where: { id: made.id } });
 });
+
+/** Publish anumoti na thakle ei matro toiri howa post Draft e thakbe (autopilot ON holeo) */
+async function draftUnlessAllowed(user: any, since: Date) {
+  if (canPublish(user, user.company)) return;
+  await prisma.post.updateMany({ where: { companyId: user.companyId, status: "APPROVED", createdAt: { gte: since } }, data: { status: "DRAFT" } });
+}
 
 async function ownPost(cid: string, id: string) {
   const p = await prisma.post.findFirst({ where: { id, companyId: cid } });
@@ -476,6 +554,7 @@ auth("POST", "auto/schedule", async ({ cid, body }) => {
     const at = data.scheduledAt || post.scheduledAt;
     if (data.status === "APPROVED" && post.status !== "APPROVED" && (!at || at.getTime() < Date.now()))
       throw new HttpError(400, `"${post.topic}" er shomoy par hoye geche - age notun date/time din`);
+    if (data.status === "APPROVED") Object.assign(data, { releaseId: null, releaseHash: "" });
     if (Object.keys(data).length) changes.push({ id: post.id, data });
   }
   // status abar check: majhkhane publish hoye gele jate abar post na hoy
@@ -487,7 +566,12 @@ auth("POST", "auto/schedule", async ({ cid, body }) => {
 });
 
 auth("POST", "auto/analyze", async ({ cid }) => analyzePage(cid));
-auth("POST", "auto/generate", async ({ cid, body }) => generateBatch(cid, Number(body.count) || undefined));
+auth("POST", "auto/generate", async ({ cid, body, user }) => {
+  const since = new Date();
+  const out = await generateBatch(cid, Number(body.count) || undefined);
+  await draftUnlessAllowed(user, since);
+  return out;
+});
 
 // ================= POST STUDIO (Gemini design) + BULK =================
 auth("POST", "upload", async ({ req }) => {
@@ -563,8 +647,10 @@ auth("POST", "posts/bulk", async ({ cid, body }) => {
 });
 
 // Nijer chobi/video + nijer caption - AI chara
-auth("POST", "posts/manual", async ({ cid, req }) => {
+auth("POST", "posts/manual", async ({ cid, req, user }) => {
   const form = await req.formData();
+  const live = canPublish(user, user.company);
+  if (!live && String(form.get("publishNow")) === "true") throw new HttpError(403, "Publish korar anumoti nai");
   const platform = String(form.get("platform") || "FACEBOOK");
   if (!PLATFORMS.includes(platform as any)) throw new HttpError(400, "Bhul platform");
   const caption = String(form.get("caption") || "").trim();
@@ -580,7 +666,7 @@ auth("POST", "posts/manual", async ({ cid, req }) => {
     const post = await prisma.post.create({
       data: {
         companyId: cid, accountId: acc?.id, platform, caption, type: "CAROUSEL", imageFile: names[0], mediaFiles: JSON.stringify(names.slice(1)),
-        topic: caption.split("\n")[0].slice(0, 80) || "Carousel", scheduledAt: when ? new Date(when) : null, status: when ? "APPROVED" : "DRAFT",
+        topic: caption.split("\n")[0].slice(0, 80) || "Carousel", scheduledAt: when ? new Date(when) : null, status: when && live ? "APPROVED" : "DRAFT",
       },
     });
     if (String(form.get("publishNow")) === "true") { await runPublisher(post.id); return prisma.post.findUnique({ where: { id: post.id } }); }
@@ -603,7 +689,7 @@ auth("POST", "posts/manual", async ({ cid, req }) => {
       type: kind === "STORY" ? "STORY" : videoFile ? "REEL" : imageFile ? "IMAGE" : "TEXT",
       topic: caption.split("\n")[0].slice(0, 80) || (kind === "STORY" ? "Story" : ""),
       scheduledAt: when ? new Date(when) : null,
-      status: when ? "APPROVED" : "DRAFT",
+      status: when && live ? "APPROVED" : "DRAFT",
     },
   });
   if (String(form.get("publishNow")) === "true") {
@@ -615,11 +701,13 @@ auth("POST", "posts/manual", async ({ cid, req }) => {
 
 auth("PATCH", "posts/:id", async ({ cid, params, body }) => {
   const p = await ownPost(cid, params.id);
-  if (p.status === "PUBLISHED") throw new HttpError(400, "Published post edit kora jay na");
+  if (["PUBLISHED", "PUBLISHING", "UNKNOWN"].includes(p.status)) throw new HttpError(400, "Pathano / jachai baki post edit kora jay na");
   const data: Record<string, unknown> = {};
   for (const f of ["caption", "hashtags", "script", "imagePrompt", "topic"]) if (typeof body[f] === "string") data[f] = body[f];
   if (body.scheduledAt !== undefined) data.scheduledAt = body.scheduledAt ? new Date(body.scheduledAt) : null;
   if (["DRAFT", "APPROVED"].includes(body.status)) data.status = body.status;
+  // nije alada kore approve korle ager mash-approval ar dhorbe na
+  if (body.status === "APPROVED") Object.assign(data, { releaseId: null, releaseHash: "", error: "" });
   if (body.removeImage) data.imageFile = "";
   if (body.removeVideo) data.videoFile = "";
   return prisma.post.update({ where: { id: p.id }, data });
@@ -638,7 +726,18 @@ auth("POST", "posts/:id/resize", async ({ cid, params, body }) => {
   if (!["1:1", "4:5", "9:16", "16:9"].includes(body.aspect)) throw new HttpError(400, "Size select korun");
   const company = await prisma.company.findUniqueOrThrow({ where: { id: cid } });
   const file = await resizeDesign(company, p.imageFile, body.aspect);
-  await prisma.post.updateMany({ where: { companyId: cid, imageFile: p.imageFile, status: { not: "PUBLISHED" }, type: { not: "CAROUSEL" } }, data: { imageFile: file } });
+  await prisma.post.updateMany({ where: { companyId: cid, imageFile: p.imageFile, status: { notIn: ["PUBLISHED", "PUBLISHING", "UNKNOWN"] }, type: { not: "CAROUSEL" } }, data: { imageFile: file } });
+  return { file };
+});
+
+// Shudhu design er majher chobi ta notun kore (lekha, size, schedule ager motoi)
+auth("POST", "posts/:id/art", async ({ cid, params }) => {
+  const p = await ownPost(cid, params.id);
+  if (p.status === "PUBLISHED") throw new HttpError(400, "Published post er chobi bodlano jay na");
+  if (!p.imageFile || p.videoFile || p.type === "CAROUSEL") throw new HttpError(400, "Shudhu ek chobir post er chobi bodlano jay");
+  const company = await prisma.company.findUniqueOrThrow({ where: { id: cid } });
+  const file = await newArt(company, p.imageFile, p.topic);
+  await prisma.post.updateMany({ where: { companyId: cid, imageFile: p.imageFile, status: { notIn: ["PUBLISHED", "PUBLISHING", "UNKNOWN"] }, type: { not: "CAROUSEL" } }, data: { imageFile: file } });
   return { file };
 });
 
@@ -1027,9 +1126,13 @@ auth("POST", "adstats/sync", async ({ cid }) => {
 
 auth("POST", "adstats/:adId/status", async ({ cid, body, params }) => {
   if (!["ACTIVE", "PAUSED"].includes(body.status)) throw new HttpError(400, "Bhul status");
+  if (body.status === "ACTIVE" && /^(g|tt):/.test(params.adId)) {
+    const c = await prisma.company.findUniqueOrThrow({ where: { id: cid } });
+    if (c.adSpendCap > 0) throw new HttpError(400, "Budget limit chalu - Google/TikTok er budget app jane na, oi platform theke ON korun");
+  }
   if (params.adId.startsWith("g:")) await setGoogleCampaignStatus(cid, params.adId.slice(2), body.status);
   else if (params.adId.startsWith("tt:")) await setTikTokStatus(cid, params.adId.slice(3), body.status);
-  else await setAdStatus(cid, params.adId, body.status);
+  else await setAdStatus(cid, params.adId, body.status, "owner");
   return { ok: true };
 });
 
@@ -1371,7 +1474,7 @@ auth("POST", "ugc/:id/stop", async ({ cid, params }) => {
   await prisma.ugcBatch.updateMany({ where: { id: params.id, companyId: cid, status: "RENDERING" }, data: { status: "DRAFT" } });
   return { ok: true };
 });
-auth("POST", "ugc/:id/to-posts", async ({ cid, params, body }) => {
+auth("POST", "ugc/:id/to-posts", async ({ cid, params, body, user }) => {
   const b = await prisma.ugcBatch.findFirstOrThrow({ where: { id: params.id, companyId: cid } });
   const platform = PLATFORMS.includes(body.platform) ? body.platform : "FACEBOOK";
   if (platform === "LINKEDIN") throw new HttpError(400, "LinkedIn e video ekhono jay na - Facebook ba Instagram din");
@@ -1388,7 +1491,7 @@ auth("POST", "ugc/:id/to-posts", async ({ cid, params, body }) => {
       data: {
         companyId: cid, accountId: acc?.id, platform, type: "REEL", videoFile: v.outFile,
         caption: v.caption || v.hook, topic: v.hook.slice(0, 80),
-        scheduledAt: t ? new Date(t) : null, status: t ? "APPROVED" : "DRAFT",
+        scheduledAt: t ? new Date(t) : null, status: t && canPublish(user, user.company) ? "APPROVED" : "DRAFT",
       },
     });
     await prisma.ugcVideo.update({ where: { id: v.id }, data: { postId: post.id } });
@@ -1506,7 +1609,7 @@ auth("POST", "aivideo/:id/stop", async ({ cid, params }) => {
   await prisma.aiVideo.updateMany({ where: { id: params.id, companyId: cid, status: "RENDERING" }, data: { status: "DRAFT", step: "" } });
   return { ok: true };
 });
-auth("POST", "aivideo/:id/to-post", async ({ cid, params, body }) => {
+auth("POST", "aivideo/:id/to-post", async ({ cid, params, body, user }) => {
   const v = await ownAiVideo(params.id, cid);
   if (v.status !== "DONE" || !v.outFile) throw new HttpError(400, "Age video banan");
   const platform = body.platform === "INSTAGRAM" ? "INSTAGRAM" : "FACEBOOK";
@@ -1515,7 +1618,7 @@ auth("POST", "aivideo/:id/to-post", async ({ cid, params, body }) => {
   const acc = await prisma.socialAccount.findFirst({ where: { companyId: cid, platform } });
   const caption = (JSON.parse(v.script || "{}").caption || v.name) + (v.aiLabel ? "\n\n(Video ti AI diye toiri) #AIgenerated" : "");
   const post = await prisma.post.create({
-    data: { companyId: cid, accountId: acc?.id, platform, type: "REEL", videoFile: v.outFile, caption, topic: v.name.slice(0, 80), scheduledAt: t, status: t ? "APPROVED" : "DRAFT" },
+    data: { companyId: cid, accountId: acc?.id, platform, type: "REEL", videoFile: v.outFile, caption, topic: v.name.slice(0, 80), scheduledAt: t, status: t && canPublish(user, user.company) ? "APPROVED" : "DRAFT" },
   });
   await prisma.aiVideo.update({ where: { id: v.id }, data: { postId: post.id } });
   await log(cid, "AI Video", `"${v.name}" post e gese (${platform}${t ? ", schedule" : ", draft"})`);
@@ -1551,6 +1654,18 @@ add("POST", "webhooks/meta", async ({ req }) => {
 });
 
 async function processMetaWebhook(payload: any) {
+  if (payload.object === "whatsapp_business_account") {
+    for (const entry of payload.entry || []) {
+      for (const ch of entry.changes || []) {
+        const companies = await prisma.company.findMany({ where: { waPhoneId: String(ch.value?.metadata?.phone_number_id || "-") } });
+        for (const m of ch.value?.messages || []) {
+          if (!isStopMessage(m.text?.body || "")) continue;
+          for (const c of companies) await suppress(c.id, String(m.from), "WHATSAPP");
+        }
+      }
+    }
+    return;
+  }
   const platform = payload.object === "instagram" ? "INSTAGRAM" : payload.object === "page" ? "FACEBOOK" : null;
   if (!platform) return;
   for (const entry of payload.entry || []) {

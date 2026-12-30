@@ -1,5 +1,7 @@
 // Meta Ads: campaign (Leads/Messages/Traffic/Awareness), location/budget/schedule/placement/language/audience,
 // lead form, image/video/carousel ad, performance sync, auto pause/scale
+import { createAlert, releaseHold, reserveBudget, undoHold } from "./control";
+import { isUncertainError } from "./rules";
 import { createHash } from "crypto";
 import type { Company, SocialAccount } from "@prisma/client";
 import { prisma } from "./db";
@@ -572,11 +574,58 @@ async function tokenForAd(companyId: string) {
   return acc.accessToken;
 }
 
-export async function setAdStatus(companyId: string, externalAdId: string, status: "ACTIVE" | "PAUSED") {
+/** Ad set er daily budget (account currency). Jana na gele 0. */
+async function adSetDaily(token: string, adSetId: string) {
+  const as = await graph(adSetId, token, "GET", { fields: "daily_budget,end_time" }).catch(() => null);
+  return { daily: Number(as?.daily_budget || 0) / 100, endsOn: String(as?.end_time || "").slice(0, 10) };
+}
+
+export async function setAdStatus(companyId: string, externalAdId: string, status: "ACTIVE" | "PAUSED", by = "") {
   const token = await tokenForAd(companyId);
-  await graph(externalAdId, token, "POST", { status });
+  const c = await prisma.company.findUniqueOrThrow({ where: { id: companyId } });
+  const stat = await prisma.adStat.findFirst({ where: { companyId, externalAdId } });
+  let hold = { id: "", previous: "" };
+  if (status === "ACTIVE" && c.adSpendCap > 0) {
+    if (!stat?.adSetId) throw new Error("Budget limit chalu ache - age Performance sync korun");
+    const b = await adSetDaily(token, stat.adSetId);
+    if (!b.daily) throw new Error("Ei ad er daily budget jana jacche na (campaign/lifetime budget) - limit chalu thakle app theke ON kora jay na");
+    const r = await reserveBudget(companyId, stat.adSetId, b.daily, b.endsOn, by);
+    if (r.why) {
+      await createAlert(companyId, `budget:${stat.adSetId}:${new Date().toISOString().slice(0, 10)}`, "Budget limit: ad ON hoy nai", r.why);
+      throw new Error(r.why);
+    }
+    hold = r;
+  }
+  try {
+    await graph(externalAdId, token, "POST", { status });
+  } catch (e: any) {
+    // uttor harale ad chalu hote pare, tai hold rekhe dei
+    if (!isUncertainError(e.message)) await undoHold(hold);
+    throw e;
+  }
   await prisma.adStat.updateMany({ where: { companyId, externalAdId }, data: { status, lastAction: `${status} (manual) ${new Date().toISOString().slice(0, 10)}` } });
+  if (status === "PAUSED" && stat?.adSetId) {
+    const others = await prisma.adStat.count({ where: { companyId, adSetId: stat.adSetId, status: "ACTIVE" } });
+    if (!others) await releaseHold(companyId, stat.adSetId);
+  }
   await log(companyId, "Ads", `Ad ${externalAdId} -> ${status}`);
+}
+
+/** Ad set er daily budget bodlano - mash er limit er moddhe thakle tobei */
+async function raiseBudget(companyId: string, token: string, adSetId: string, next: number, by: string) {
+  const b = await adSetDaily(token, adSetId);
+  const r = await reserveBudget(companyId, adSetId, next / 100, b.endsOn, by);
+  if (r.why) {
+    await createAlert(companyId, `budget:${adSetId}:${new Date().toISOString().slice(0, 10)}`, "Budget limit: scale hoy nai", r.why);
+    return r.why;
+  }
+  try {
+    await graph(adSetId, token, "POST", { daily_budget: next });
+  } catch (e: any) {
+    if (!isUncertainError(e.message)) await undoHold(r);
+    throw e;
+  }
+  return "";
 }
 
 /** Ekta ad er ad set er daily budget 20% barano (Max daily budget er moddhe). Manual "Scale" button. */
@@ -591,7 +640,8 @@ export async function scaleAd(companyId: string, externalAdId: string, pct = 20)
   const cap = Math.round(c.maxDailyBudget * 100);
   const next = Math.min(Math.round(cur * (1 + Math.min(pct, 30) / 100)), cap || Infinity);
   if (next <= cur) throw new Error(`Already Max daily budget (${c.maxDailyBudget}) e ache - Ads Manager e limit barate parben`);
-  await graph(s.adSetId, token, "POST", { daily_budget: next });
+  const why = await raiseBudget(companyId, token, s.adSetId, next, "manual");
+  if (why) throw new Error(why);
   const today = new Date().toISOString().slice(0, 10);
   await prisma.adStat.update({ where: { id: s.id }, data: { lastAction: `SCALED (manual) ${today}` } });
   await log(companyId, "Ads", `Scale: ${s.adName} budget ${(cur / 100).toFixed(0)} -> ${(next / 100).toFixed(0)}`);
@@ -614,7 +664,14 @@ export async function optimizeAds(companyId: string) {
     const results = s.leads || s.messages;
     const bad = results === 0 || (c.maxCpl > 0 && s.cpl > c.maxCpl);
     if (bad) {
-      await graph(s.externalAdId, token, "POST", { status: "PAUSED" }).catch(() => null);
+      try {
+        await graph(s.externalAdId, token, "POST", { status: "PAUSED" });
+      } catch (e: any) {
+        // pause na hole "PAUSED" dekhano jabe na - ad ekhono taka katte pare
+        await createAlert(companyId, `pause:${s.externalAdId}:${today}`, "Kharap ad pause kora jay nai", `${s.adName}: ${e.message}. Ads Manager e nije check korun.`);
+        continue;
+      }
+      if (s.adSetId && !(await prisma.adStat.count({ where: { companyId, adSetId: s.adSetId, status: "ACTIVE", id: { not: s.id } } }))) await releaseHold(companyId, s.adSetId);
       await prisma.adStat.update({ where: { id: s.id }, data: { status: "PAUSED", lastAction: `AUTO PAUSED ${today}` } });
       actions.push(`Pause: ${s.adName} (khoroch ${s.spend.toFixed(0)}, result ${results}, CPL ${s.cpl.toFixed(0)})`);
       continue;
@@ -626,7 +683,7 @@ export async function optimizeAds(companyId: string) {
       const cap = Math.round(c.maxDailyBudget * 100);
       const next = Math.min(Math.round(cur * 1.2), cap);
       if (next > cur) {
-        await graph(s.adSetId, token, "POST", { daily_budget: next });
+        if (await raiseBudget(companyId, token, s.adSetId, next, "autopilot")) continue;
         scaledAdsets.add(s.adSetId);
         await prisma.adStat.update({ where: { id: s.id }, data: { lastAction: `AUTO SCALED ${today}` } });
         actions.push(`Scale: ${s.adName} budget ${(cur / 100).toFixed(0)} -> ${(next / 100).toFixed(0)} (CPL ${s.cpl.toFixed(0)})`);

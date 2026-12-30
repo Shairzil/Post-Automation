@@ -57,7 +57,19 @@ export async function getUser(req: Request) {
     include: { user: { include: { company: true } } },
   });
   if (!session || session.expiresAt < new Date()) return null;
-  return session.user;
+  const user = { ...session.user, homeCompanyId: session.user.companyId };
+  // agency/group: onno company te switch kora thakle - access ekhono ache kina protibar check
+  const other = session.activeCompanyId;
+  if (other && other !== user.companyId) {
+    const g = await prisma.access.findUnique({
+      where: { companyId_userId: { companyId: other, userId: user.id } },
+    });
+    if (g && !g.revokedAt && (!g.expiresAt || g.expiresAt > new Date())) {
+      const company = await prisma.company.findUnique({ where: { id: other } });
+      if (company) return { ...user, companyId: other, company, role: g.level };
+    }
+  }
+  return user;
 }
 
 export async function requireUser(req: Request) {

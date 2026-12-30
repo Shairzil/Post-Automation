@@ -1,4 +1,6 @@
 // 7 ta AI agent: Strategist, Copywriter, Creative, Publisher, Ads, Community, Lead scorer + Analyst
+import { createAlert, releaseGate } from "./control";
+import { isUncertainError } from "./rules";
 import type { Company, Post } from "@prisma/client";
 import { prisma } from "./db";
 import { chat, chatJSON, generateImage, saveMedia } from "./ai";
@@ -176,7 +178,14 @@ High quality, eye-catching, scroll-stopping. No text, no watermark, no logo.`;
 
 // ===================== 4. PUBLISHER =====================
 export async function runPublisher(postId: string) {
+  // age "claim": manual publish ar scheduler ek shathe holeo ekbar e jabe
+  const claim = await prisma.post.updateMany({
+    where: { id: postId, status: { in: ["DRAFT", "APPROVED", "FAILED"] } },
+    data: { status: "PUBLISHING", claimedAt: new Date() },
+  });
+  if (!claim.count) throw new Error("Ei post ekhon pathano hocche, pathano hoyeche, ba jachai baki - abar pathano hoy nai");
   let post = await prisma.post.findUniqueOrThrow({ where: { id: postId }, include: { account: true } });
+  let sending = false;
   try {
     const acc =
       post.account ?? (await prisma.socialAccount.findFirst({ where: { companyId: post.companyId, platform: post.platform } }));
@@ -187,6 +196,7 @@ export async function runPublisher(postId: string) {
       await runCreative(post.id);
       post = await prisma.post.findUniqueOrThrow({ where: { id: postId }, include: { account: true } });
     }
+    sending = true;
     const externalId = await publishPost(post, acc);
     await prisma.post.update({
       where: { id: postId },
@@ -194,8 +204,10 @@ export async function runPublisher(postId: string) {
     });
     await log(post.companyId, "Publisher", `${post.platform} e post hoyeche: ${post.topic || post.id}`);
   } catch (e: any) {
-    await prisma.post.update({ where: { id: postId }, data: { status: "FAILED", error: e.message } });
+    const unsure = sending && isUncertainError(e.message);
+    await prisma.post.update({ where: { id: postId }, data: { status: unsure ? "UNKNOWN" : "FAILED", error: e.message } });
     await log(post.companyId, "Publisher", `Post fail: ${e.message}`);
+    await createAlert(post.companyId, `pub:${post.id}:${Date.now()}`, unsure ? "Post gese kina jachai korun" : "Post fail hoyeche", `${post.platform}: ${post.topic || post.id} - ${e.message}`);
     throw e;
   }
 }
@@ -215,6 +227,7 @@ export async function publishDuePosts() {
     const key = `${p.companyId}:${p.platform}`;
     if (seen.has(key)) continue; // proti tick e proti page e ekta
     seen.add(key);
+    if (!(await releaseGate(p.id))) { seen.delete(key); continue; }
     const recent = await prisma.post.findFirst({
       where: { companyId: p.companyId, platform: p.platform, status: "PUBLISHED", publishedAt: { gte: new Date(Date.now() - MIN_GAP_MS) } },
     });

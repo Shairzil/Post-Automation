@@ -17,6 +17,8 @@ import { resumeBatches } from "./ugc";
 import { resumeAiVideos } from "./aivideo";
 import { syncGoogleAds } from "./google";
 import { syncTikTok } from "./tiktok";
+import { createAlert } from "./control";
+import { runReminders } from "./booking";
 
 const g = globalThis as unknown as { hxScheduler?: boolean };
 
@@ -37,7 +39,19 @@ async function loop() {
   if (running) return;
   running = true;
   try {
+    // pathate giye app bondho hoye gele: nije abar pathabo na, manush jachai korbe
+    const stuck = await prisma.post.findMany({ where: { status: "PUBLISHING", claimedAt: { lt: new Date(Date.now() - 30 * 60_000) } }, take: 20 });
+    for (const p of stuck) {
+      await prisma.post.updateMany({ where: { id: p.id, status: "PUBLISHING" }, data: { status: "UNKNOWN", error: "Pathanor majhe bondho hoyechilo - page check korun" } });
+      await createAlert(p.companyId, `stuck:${p.id}`, "Post gese kina jachai korun", p.topic || p.id);
+    }
+
     await publishDuePosts();
+
+    if (tick % 10 === 4) {
+      const companies = await prisma.company.findMany({ where: { bookingReminder: true }, select: { id: true } });
+      for (const c of companies) await safe("Reminder", c.id, () => runReminders(c.id));
+    }
 
     if (tick % 3 === 0) {
       const accounts = await prisma.socialAccount.findMany({ where: { platform: { in: ["FACEBOOK", "INSTAGRAM"] } } });

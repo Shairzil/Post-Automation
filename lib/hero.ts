@@ -56,10 +56,10 @@ function rng(seed: number) {
   return () => { a = (a + 0x6d2b79f5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
 
-export function heroSvg(key: string, w: number, h: number, accent: string, seed: number) {
+export function heroSvg(key: string, w: number, h: number, accent: string, seed: number, photo = "", fill = 0.46) {
   const ic = ICONS[key] || ICONS.automation;
   const r = rng(seed + key.length * 97);
-  const cx = w / 2, cy = h / 2, s = Math.min(h * 0.74, w * 0.46) / 400, half = 170 * s;
+  const cx = w / 2, cy = h / 2, s = Math.min(h * 0.74, w * fill) / 400, half = 170 * s;
   // rong: gahro shobuj alo + halka mint kach + lime rekha
   const pale = "#EAFFC4", mint = "#E2F6D6", green = "#7ACB34", deep = "#365F27";
   let glow = "", lines = "", dots = "", grads = "";
@@ -109,7 +109,16 @@ export function heroSvg(key: string, w: number, h: number, accent: string, seed:
   const o = `${ic.f}${ic.o || ""}`;
   const nodes = (ic.n || []).map(([x, y]) => `<circle cx="${x}" cy="${y}" r="13" fill="${green}" opacity=".75" filter="url(#b6)"/><circle cx="${x}" cy="${y}" r="5.6" fill="#C6F56A"/><circle cx="${x}" cy="${y}" r="2.4" fill="${pale}"/>`).join("");
   const ray = (deg: number, L: number, op: number) => `<ellipse cx="200" cy="200" rx="${L}" ry="1.7" fill="url(#ray)" opacity="${op}" transform="rotate(${deg} 200 200)"/>`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
+  // AI chobi thakle: ager theme (alo, line, kacher frame) hubohu thake, shudhu frame er bhitore icon er bodole chobi
+  const fr = rr(35, 35, 330, 330, 30);
+  const sides = ([[35, 135], [35, 265], [365, 135], [365, 265]] as const).map(([x, y]) => `<circle cx="${x}" cy="${y}" r="13" fill="${green}" opacity=".75" filter="url(#b6)"/><circle cx="${x}" cy="${y}" r="5.6" fill="#C6F56A"/><circle cx="${x}" cy="${y}" r="2.4" fill="${pale}"/>`).join("");
+  const framed = !photo ? "" : `<ellipse cx="34" cy="200" rx="92" ry="46" fill="url(#flare)" opacity=".85"/><ellipse cx="366" cy="200" rx="92" ry="46" fill="url(#flare)" opacity=".85"/>
+<path d="${fr}" stroke="${green}" stroke-width="30" opacity=".62" filter="url(#b16)"/>
+<path d="${fr}" fill="#0B170B"/>
+<g clip-path="url(#p)"><image x="35" y="35" width="330" height="330" preserveAspectRatio="xMidYMid slice" xlink:href="${photo}"/><path d="M-40,250L230,-60H300L-10,380z" fill="#fff" opacity=".045"/><path d="${fr}" stroke="${green}" stroke-width="34" opacity=".35" filter="url(#b6)"/></g>
+<path d="${fr}" stroke="url(#edge)" stroke-width="15"/><path d="${fr}" stroke="#1B301A" stroke-width="11.4"/><path d="${fr}" stroke="url(#frame)" stroke-width="11.4"/><path d="${fr}" stroke="${mint}" stroke-width="1.3" opacity=".55"/>
+${sides}`;
+  return `<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
 <defs>${grads}
 <radialGradient id="bg"><stop offset="0" stop-color="${deep}" stop-opacity=".95"/><stop offset=".45" stop-color="#264620" stop-opacity=".72"/><stop offset=".75" stop-color="#1A3017" stop-opacity=".36"/><stop offset="1" stop-color="#0E1C0D" stop-opacity="0"/></radialGradient>
 <radialGradient id="ray"><stop offset="0" stop-color="#F4FFC9"/><stop offset=".3" stop-color="${accent}" stop-opacity=".7"/><stop offset="1" stop-color="${accent}" stop-opacity="0"/></radialGradient>
@@ -121,12 +130,13 @@ export function heroSvg(key: string, w: number, h: number, accent: string, seed:
 <filter id="b16" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="17"/></filter>
 <filter id="bl" filterUnits="userSpaceOnUse" x="0" y="0" width="${w}" height="${h}"><feGaussianBlur stdDeviation="${7 * s}"/></filter>
 <clipPath id="c"><path d="${ic.f}"/></clipPath>
+<clipPath id="p"><path d="${fr}"/></clipPath>
 </defs>
 <ellipse cx="${cx}" cy="${cy}" rx="${w * 0.56}" ry="${h * 0.56}" fill="url(#bg)"/>
 <g fill="none" stroke-linecap="round" filter="url(#bl)">${glow}</g>
 <g fill="none" stroke-linecap="round">${lines}</g>${dots}
 <g transform="translate(${cx - 200 * s},${cy - 200 * s}) scale(${s})" fill="none" stroke-linejoin="round" stroke-linecap="round">
-<ellipse cx="34" cy="200" rx="92" ry="46" fill="url(#flare)" opacity=".85"/><ellipse cx="366" cy="200" rx="92" ry="46" fill="url(#flare)" opacity=".85"/>
+${framed || `<ellipse cx="34" cy="200" rx="92" ry="46" fill="url(#flare)" opacity=".85"/><ellipse cx="366" cy="200" rx="92" ry="46" fill="url(#flare)" opacity=".85"/>
 <path d="${o}" stroke="${green}" stroke-width="30" opacity=".62" filter="url(#b16)"/>
 <path d="${ic.f}" fill="#0B170B" fill-opacity=".9"/><path d="${ic.f}" fill="url(#glass)"/>
 <g clip-path="url(#c)"><rect x="-20" y="-20" width="220" height="440" fill="#E3F2DF" opacity=".10"/><path d="M-40,250L230,-60H300L-10,380z" fill="#fff" opacity=".06"/><path d="${ic.f}" stroke="${green}" stroke-width="40" opacity=".4" filter="url(#b6)"/><path d="${ic.f}" stroke="#A9E85A" stroke-width="25" opacity=".9"/></g>
@@ -134,10 +144,36 @@ export function heroSvg(key: string, w: number, h: number, accent: string, seed:
 ${ic.d ? `<path d="${ic.d}" stroke="${green}" stroke-width="7" opacity=".45" filter="url(#b6)"/><path d="${ic.d}" stroke="#B4E763" stroke-width="2.3" opacity=".85"/>` : ""}
 ${ic.i ? `<path d="${ic.i}" stroke="${green}" stroke-width="38" opacity="1" filter="url(#b16)"/><path d="${ic.i}" stroke="#E4FBC0" stroke-width="20"/><path d="${ic.i}" stroke="#86C945" stroke-width="15.5"/><path d="${ic.i}" stroke="#CDF592" stroke-width="8" opacity=".8"/><path d="${ic.i}" stroke="#F6FFE4" stroke-width="1.8" opacity=".9"/>` : ""}
 ${nodes}
-${ray(45, 150, 0.55)}${ray(-45, 150, 0.5)}${ray(0, 190, 0.4)}<circle cx="200" cy="200" r="40" fill="url(#flare)" opacity=".38"/></g></svg>`;
+${ray(45, 150, 0.55)}${ray(-45, 150, 0.5)}${ray(0, 190, 0.4)}<circle cx="200" cy="200" r="40" fill="url(#flare)" opacity=".38"/>`}</g></svg>`;
 }
 
-export async function heroImage(key: string, w: number, h: number, accent: string, seed: number): Promise<Buffer> {
+/** AI chobi ke theme er rong e ane: kalo-gahro shobuj-lime. AI je rong-i dik, design ager motoi lage */
+async function neonPhoto(buf: Buffer, accent: string) {
   const sharp = (await import("sharp")).default;
-  return sharp(Buffer.from(heroSvg(key, Math.round(w), Math.round(h), accent, seed))).png().toBuffer();
+  const S = 720, T = 800; // T theke majher S nei, jate jinish ta ektu boro dekhay
+  const px = await sharp(buf).resize(T, T, { fit: "cover" }).extract({ left: 40, top: 40, width: S, height: S }).greyscale().toColourspace("b-w").raw().toBuffer();
+  // kinarar rong = background, oita ke kalo dhore; shobcheye ujjol ongsho ke puro alo
+  const edge: number[] = [];
+  for (let k = 0; k < S; k++) edge.push(px[k], px[(S - 1) * S + k], px[k * S], px[k * S + S - 1]);
+  const lo = Math.min(90, edge.sort((a, b) => a - b)[edge.length >> 1] + 5);
+  const sorted = Uint8Array.from(px).sort();
+  const hi = Math.max(lo + 60, sorted[Math.floor(sorted.length * 0.99)]);
+  const stops: [number, string][] = [[0, "#0B170B"], [0.35, "#2F5C1F"], [0.65, "#7ACB34"], [0.85, accent], [1, "#F6FFE4"]];
+  const rgb = (x: string) => [1, 3, 5].map((k) => parseInt(x.slice(k, k + 2), 16));
+  const lut = Array.from({ length: 256 }, (_, v) => {
+    const t = Math.min(1, Math.max(0, (v - lo) / (hi - lo)));
+    const n = stops.findIndex(([p]) => p >= t) || 1;
+    const [p0, c0] = stops[n - 1], [p1, c1] = stops[n];
+    const q = (t - p0) / (p1 - p0), a = rgb(c0), b = rgb(c1);
+    return a.map((x, k) => Math.round(x + (b[k] - x) * q));
+  });
+  const out = Buffer.alloc(S * S * 3);
+  for (let k = 0; k < S * S; k++) out.set(lut[px[k]], k * 3);
+  return sharp(out, { raw: { width: S, height: S, channels: 3 } }).png().toBuffer();
+}
+
+export async function heroImage(key: string, w: number, h: number, accent: string, seed: number, photo?: Buffer | null, fill?: number): Promise<Buffer> {
+  const sharp = (await import("sharp")).default;
+  const uri = photo ? `data:image/png;base64,${(await neonPhoto(photo, accent)).toString("base64")}` : "";
+  return sharp(Buffer.from(heroSvg(key, Math.round(w), Math.round(h), accent, seed, uri, fill))).png().toBuffer();
 }

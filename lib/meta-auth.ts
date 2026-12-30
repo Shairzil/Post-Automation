@@ -82,6 +82,70 @@ export async function toLongLived(userToken: string) {
   }
 }
 
+/** Token er permission ar meyad (Facebook na janale null) */
+async function tokenInfo(token: string): Promise<{ scopes: string[]; expiresAt: number } | null> {
+  const app = metaLoginEnabled() ? `${process.env.META_APP_ID}|${process.env.META_APP_SECRET}` : "";
+  for (const by of [token, app].filter(Boolean)) {
+    const d = await graph("debug_token", by, "GET", { input_token: token }).catch(() => null);
+    if (Array.isArray(d?.data?.scopes)) return { scopes: d.data.scopes, expiresAt: Number(d.data.expires_at) || 0 };
+  }
+  return null;
+}
+const NO_POST = "Token e pages_manage_posts permission nai - post hobe na. Graph API Explorer e oita add kore notun User token nin.";
+
+/**
+ * Je token-i dewa hok (User ba Page), page e post korar moto Page token ber kore ane.
+ * User token diye page er nam pora jay kintu post kora jay na - tai ekhanei bodle ney ba porishkar error dey.
+ */
+export async function resolvePageToken(platform: string, externalId: string, rawToken: string): Promise<{ token: string; name: string; pageId: string }> {
+  const raw = rawToken.trim();
+  const me = await graph("me", raw, "GET", { fields: "id,name" });
+  if (platform === "FACEBOOK" && String(me.id) === externalId) {
+    const info = await tokenInfo(raw);
+    if (info && !info.scopes.includes("pages_manage_posts")) throw new Error(NO_POST);
+  }
+  if (platform === "FACEBOOK" && String(me.id) === externalId) return { token: raw, name: me.name || "", pageId: externalId }; // age thekei Page token
+  if (platform === "INSTAGRAM") {
+    const own = await graph(String(me.id), raw, "GET", { fields: "instagram_business_account{id,username}" }).catch(() => null);
+    if (own?.instagram_business_account?.id === externalId) return { token: raw, name: own.instagram_business_account.username || "", pageId: String(me.id) };
+  }
+
+  // User token: permission dekho
+  const perms = await graph("me/permissions", raw).catch(() => null);
+  const granted = new Set<string>((perms?.data || []).filter((x: any) => x.status === "granted").map((x: any) => x.permission));
+  const needed = platform === "FACEBOOK" ? ["pages_show_list", "pages_manage_posts", "pages_read_engagement"] : ["pages_show_list", "instagram_basic", "instagram_content_publish"];
+  const missing = granted.size ? needed.filter((x) => !granted.has(x)) : [];
+  if (missing.length) throw new Error(`Token e ei permission nai: ${missing.join(", ")}. Graph API Explorer e add kore notun token nin.`);
+
+  const pages = await listMetaPages(await toLongLived(raw));
+  const page = pages.find((p) => (platform === "FACEBOOK" ? p.id === externalId : p.instagram_business_account?.id === externalId));
+  if (page?.access_token) return { token: page.access_token, name: platform === "FACEBOOK" ? page.name : page.instagram_business_account?.username || "", pageId: page.id };
+  throw new Error(pages.length
+    ? `Ei ID (${externalId}) token er page list e nai. Token e ache: ${pages.map((p) => `${p.name} = ${platform === "FACEBOOK" ? p.id : p.instagram_business_account?.id || "IG nai"}`).join(", ")}`
+    : "Ei token e kono page nai. Token newar shomoy page ta select kore Allow din.");
+}
+
+/** Rakha token diye ekhon post kora jabe kina */
+export async function checkPostToken(acc: { platform: string; externalId: string; accessToken: string }): Promise<{ ok: boolean; message: string }> {
+  try {
+    const me = await graph("me", acc.accessToken, "GET", { fields: "id,name" });
+    if (acc.platform === "FACEBOOK") {
+      if (String(me.id) !== acc.externalId) return { ok: false, message: "Eta User token, Page token na - post hobe na. Update chapun." };
+      const info = await tokenInfo(acc.accessToken);
+      if (!info) return { ok: true, message: "Page token thik ache" };
+      if (!info.scopes.includes("pages_manage_posts")) return { ok: false, message: NO_POST };
+      const till = info.expiresAt ? ` (${new Date(info.expiresAt * 1000).toLocaleString("en-GB", { timeZone: "Asia/Dhaka", dateStyle: "medium", timeStyle: "short" })} porjonto cholbe)` : " (meyad shesh nai)";
+      return { ok: true, message: `Post kora jabe${till}` };
+    }
+    await graph(acc.externalId, acc.accessToken, "GET", { fields: "username" });
+    return { ok: true, message: "Token thik ache" };
+  } catch (e: any) {
+    const m = String(e.message);
+    if (/expired|validating access token|session/i.test(m)) return { ok: false, message: "Token er meyad shesh - Update chapun." };
+    return { ok: false, message: /^Meta:/.test(m) ? m : "Facebook er sathe jogajog hocche na (internet check korun)" };
+  }
+}
+
 /** User token diye shob page + linked Instagram import/update kore */
 export async function importPages(companyId: string, rawUserToken: string, adAccountId = "") {
   const userToken = await toLongLived(rawUserToken);
